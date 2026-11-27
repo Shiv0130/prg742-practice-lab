@@ -105,7 +105,7 @@ function nav() {
   for (const x of D.secs.filter(z => z.extra)) { const st = secStats(x.id); s += link("#/s/" + x.id, (EMO[x.id] || "") + " " + esc(x.short), st.ex ? `${st.exDone}/${st.ex}` : `${st.qDone}/${st.q}`); }
   s += "<h6>Challenge</h6>" + link("#/flow", "🌊 Flow mode", flowTick()) + link("#/mock", "⏱ Timed mock (3 h)");
   s += "<h6>Practise</h6>" + link("#/quiz/ALL", "🧠 Mixed quiz") + link("#/cheat", "🧾 Cheatsheet (print)") + link("#/plan", "🗓 Game plan");
-  s += "<h6>Study map</h6>" + link("#/map", "🗺 Resource map") + link("#/videos", "🎬 Carina videos") + link("#/reels", "📱 Reels feed") + link("#/study", "📚 Resources");
+  s += "<h6>Study map</h6>" + link("#/map", "🗺 Resource map") + link("#/videos", "🎬 Carina videos") + link("#/theory", "📘 Theory video") + link("#/reels", "📱 Reels feed") + link("#/study", "📚 Resources");
   s += "<h6>Appearance</h6>" + link("#/settings", "⚙️ Themes, sync, export");
   $("#nav").innerHTML = s;
 }
@@ -126,7 +126,7 @@ function home() {
   return `<h2>PRG742 Practice Lab</h2>
   <div class="note"><b>Exam:</b> Friday 4 December 2026 (Africa/Johannesburg). Lecturer: Mr Lunga. Standing scope is the <b>eight exam pointers</b> plus Learner Guide chapters 1–6. Papers and PDFs are mostly by Mr T. Aphane. Write C# from scratch — this lab uses requirements plus a minimal stub, not blanks.</div>
   <div class="note">C# cannot run in the browser, so <b>Check</b> uses regex / string checks for the names the memo typically marks, then you <b>reveal and self-mark</b> against the commented model answer. Run the same code in Visual Studio / <code>dotnet</code> when you can. Model answers stay locked until you type an attempt and press Check.</div>
-  <div class="row"><a class="btn" href="#/flow">🌊 Start Flow mode (pointers in order)</a><a class="btn sec" href="#/map">🗺 Pointer map</a><a class="btn sec" href="#/mock">⏱ Timed mock (3 h)</a><a class="btn sec" href="#/cheat">🧾 Cheatsheet</a><a class="btn sec" href="#/videos">🎬 Carina videos</a><a class="btn sec" href="#/study">📚 Resources</a><a class="btn sec" href="#/reels">📱 Reels</a></div>
+  <div class="row"><a class="btn" href="#/flow">🌊 Start Flow mode (pointers in order)</a><a class="btn sec" href="#/map">🗺 Pointer map</a><a class="btn sec" href="#/mock">⏱ Timed mock (3 h)</a><a class="btn sec" href="#/cheat">🧾 Cheatsheet</a><a class="btn sec" href="#/videos">🎬 Carina videos</a><a class="btn sec" href="#/theory">📘 Theory video</a><a class="btn sec" href="#/study">📚 Resources</a><a class="btn sec" href="#/reels">📱 Reels</a></div>
   <h3>Pointers and module extras</h3><div class="grid2">${cards}</div>
   <div class="card"><h3>Exam-morning keyword card</h3>${D.home.keywords}</div>
   <details class="card"><summary><b>Exam facts and how answers earn marks</b></summary>${D.home.facts}</details>
@@ -528,14 +528,27 @@ ROUTES.flow = () => {
 const vbase = f => f.split("/").pop();
 const liteSrc = v => "videos_lite/" + vbase(v.file) + ".b64";
 const liteVtt = v => v.vtt ? "videos_lite/" + vbase(v.vtt) : "";
-function lessonVideosHTML(sid) {
+function practiceUnlocked() {
+  const m = S.mock || {};
+  return !!(S.practiceUnlock || m.start || m.done);
+}
+function lessonVideosHTML(sid, kind) {
   let h = "";
   D.local_videos.forEach((v, idx) => {
+    if (kind && (v.kind || "") !== kind) return;
     const chs = (v.chapters || []).filter(c => !sid || c.ptr === sid);
-    if (sid && !chs.length && !(v.ptrs || []).includes(sid)) return;
-    h += `<div class="card vcard" data-vi="${idx}"><label style="float:right;font-size:13px"><input type="checkbox" data-vw="${esc(v.file)}" ${(S.vw || {})[v.file] ? "checked" : ""}> Watched</label><b>${esc(v.title)}</b>
+    if (sid && sid !== "theory" && !chs.length && !(v.ptrs || []).includes(sid)) return;
+    if (sid === "theory" && (v.kind || "") !== "theory" && !(v.ptrs || []).includes("theory")) return;
+    const locked = (v.locked === "practice") && !practiceUnlocked();
+    if (locked) {
+      h += `<div class="card vcard vlocked" data-vi="${idx}" data-locked="practice"><b>🔒 ${esc(v.title)}</b>
+        <p class="muted">Watch after attempting. Start the <a href="#/mock">timed mock</a>, or unlock if you have already attempted the Aphane practice paper.</p>
+        <button class="btn sm unprat" type="button">I've already attempted — unlock walkthroughs</button></div>`;
+      return;
+    }
+    h += `<div class="card vcard" data-vi="${idx}" data-kind="${esc(v.kind || "")}"><label style="float:right;font-size:13px"><input type="checkbox" data-vw="${esc(v.file)}" ${(S.vw || {})[v.file] ? "checked" : ""}> Watched</label><b>${esc(v.title)}</b>
       <video controls preload="none" playsinline style="width:100%;border-radius:10px;margin-top:6px;background:#000" src="${esc(v.file)}">${v.vtt ? `<track kind="subtitles" src="${esc(v.vtt)}" srclang="en" label="English" default>` : ""}</video>
-      <div class="vmiss note" style="display:none">The full-quality video isn't in the hosted copy (the host cannot take big files). <button class="btn sm vlite">▶ Play the hosted lite copy (small, 854p)</button> or open the full-quality Carina video in the <a href="${esc((D.study_links||{}).onedrive_videos || (D.study_links||{}).onedrive || '#/study')}" target="_blank" rel="noopener">OneDrive Carina videos folder</a>.<span class="vstat src"></span></div>
+      <div class="vmiss note" style="display:none">The full-quality file is not in the hosted copy. <button class="btn sm vlite" type="button">▶ Play in this lab (lite copy, 480p)</button> or open the full-quality Carina video in the <a href="${esc((D.study_links||{}).onedrive_videos || (D.study_links||{}).onedrive || '#/study')}" target="_blank" rel="noopener">OneDrive folder</a>.<span class="vstat src"></span></div>
       ${(v.watch || v.onedrive) ? `<p class="src">Full quality: <a href="${esc(v.watch || v.onedrive)}" target="_blank" rel="noopener">Open this Carina video in OneDrive</a></p>` : ""}${chs.length ? `<div class="chap"><b>Chapters${sid ? " for " + esc(ptrName(sid)) : ""}:</b> ${chs.map(c => `<button class="sec sm" data-vt="${c.t}" data-vi="${idx}">${fmtT(c.t)} ${esc(c.label)}</button>`).join(" ")}</div>` : ""}</div>`;
   });
   return h || `<div class="note">No lesson video for this pointer yet.</div>`;
@@ -563,13 +576,23 @@ function loadLite(card) {
   _liteBusy.set(card, pr); return pr;
 }
 function vidWire() {
+  document.querySelectorAll(".unprat").forEach(b => b.onclick = () => { S.practiceUnlock = Date.now(); save(); render(); });
   const web = /^https?:/.test(location.protocol);
   document.querySelectorAll(".vcard").forEach(card => {
     const v = card.querySelector("video"), m = card.querySelector(".vmiss");
+    if (!v) return;
     const show = () => { if (v.dataset.lite !== "1" && m) m.style.display = ""; };
     v.addEventListener("error", show, true);
     const btn = card.querySelector(".vlite"); if (btn) btn.onclick = () => loadLite(card).then(() => v.play().catch(() => {})).catch(() => {});
-    if (web) fetch(v.getAttribute("src"), { method: "HEAD" }).then(r => { if (!r.ok) show(); }).catch(show);
+    // Hosted lab: show the in-lab lite button (do not prefetch every file). Play loads the Blob URL.
+    v.addEventListener("play", ev => {
+      if (v.dataset.lite === "1" || v.readyState >= 2) return;
+      ev.preventDefault();
+      v.pause();
+      show();
+      loadLite(card).then(() => v.play().catch(() => {})).catch(() => {});
+    });
+    if (web) fetch(v.getAttribute("src") || "", { method: "HEAD" }).then(r => { if (!r.ok) show(); }).catch(show);
   });
   document.querySelectorAll("[data-vw]").forEach(c => c.onchange = () => { S.vw = S.vw || {}; if (c.checked) S.vw[c.dataset.vw] = Date.now(); else delete S.vw[c.dataset.vw]; save(); const n = document.getElementById("vwcount"); if (n) n.textContent = Object.keys(S.vw).filter(k => D.local_videos.some(v => v.file === k)).length; });
   document.querySelectorAll("[data-vt]").forEach(b => b.onclick = () => { const card = b.closest(".vcard") || document.querySelector('.vcard[data-vi="' + b.dataset.vi + '"]'); if (!card) return; const v = card.querySelector("video");
@@ -634,10 +657,36 @@ ROUTES.videos = () => {
     const jumps = D.local_videos.map((v, idx) => (v.chapters || []).filter(c => c.ptr === s.id).map(c => `<button class="sec sm" data-ext="1" data-vt="${c.t}" data-vi="${idx}">${esc(v.title.split(":")[0])} · ${fmtT(c.t)} ${esc(c.label)}</button>`).join(" ")).join(" ");
     const whole = D.local_videos.map((v, idx) => (!(v.chapters || []).some(c => c.ptr === s.id) && (v.ptrs || []).includes(s.id)) ? `<button class="sec sm" data-ext="1" data-vt="0" data-vi="${idx}">${esc(v.title)}</button>` : "").join(" ");
     return `<h3 id="vp-${s.id}">${PEMO[s.id] || ""} ${esc(s.title)}</h3><div class="card">${jumps.trim() || whole.trim() ? `<b>Jump to my video chapters:</b><div class="chap">${jumps} ${whole}</div>` : `<span class="muted">No video of mine covers this pointer yet.</span>`}${reelsHTML(s.id) ? `<details style="margin-top:8px"><summary><b>Reels for ${esc(s.id)}</b></summary>${reelsHTML(s.id)}</details>` : ""}<div style="margin-top:8px"><a class="btn sm sec" href="#/pointer/${s.id}">Full map</a> <a class="btn sm sec" href="${esc(D.study_links.vaia_url)}" target="_blank" rel="noopener">🎓 Vaia: ${esc((D.study[s.id] || {}).tag || "")}</a> <a class="btn sm sec" href="${esc(D.study_links.nb_url)}" target="_blank" rel="noopener">📓 NotebookLM</a></div></div>`; }).join("");
-  return [`<h2>🎬 Videos</h2><div class="note">Your own videos (scope reteach, lessons, recap) organised by the exam pointers, each with subtitles and chapter buttons. Short YouTube reels are on the <a href="#/reels">Reels feed</a> and per pointer below.</div>
+  return [`<h2>🎬 Videos</h2><div class="note">All Carina videos play <b>inside this lab</b> as small lite copies (480p, burned-in subs). Full-quality files stay in the <a href="${esc((D.study_links||{}).onedrive_videos || '#/study')}" target="_blank" rel="noopener">OneDrive folder</a>. Short YouTube reels are on the <a href="#/reels">Reels feed</a>.</div>
   <div class="note warn">Tick <b>Watched</b> when you finish a video. The tick is saved on this device. Ticked <b id="vwcount">${ticked}</b> of ${n}.</div>
   <div class="row" style="flex-wrap:wrap;margin:8px 0">${chips}</div>
-  <h3 id="vp-mine">💛 My videos</h3>${lessonVideosHTML(null)}${secs}`, () => { vidWire(); reelWire(); document.querySelectorAll("[data-scroll]").forEach(a => a.onclick = e => { e.preventDefault(); const t = document.getElementById(a.dataset.scroll); if (t) t.scrollIntoView({ behavior: "smooth", block: "start" }); }); }];
+  <h3 id="vp-theory">📘 Theory walkthrough</h3>
+  <div class="note">One Carina-voice video walking the most likely theory questions across P1–P8, with TRY IT pauses and Study Guide callouts. <a href="#/theory">Open the theory page</a>.</div>
+  ${lessonVideosHTML(null, "theory")}
+  <h3 id="vp-mine">💛 Pointer reteach</h3>${lessonVideosHTML(null, "reteach")}
+  <h3 id="vp-practice">🔒 Practice-paper walkthroughs (watch after attempting)</h3>
+  <div class="note">These walk the Aphane practice paper, not the lab mock. Attempt first, then watch in the lab.</div>
+  ${lessonVideosHTML(null, "practice")}${secs}`, () => { vidWire(); reelWire(); document.querySelectorAll("[data-scroll]").forEach(a => a.onclick = e => { e.preventDefault(); const t = document.getElementById(a.dataset.scroll); if (t) t.scrollIntoView({ behavior: "smooth", block: "start" }); }); }];
+};
+
+ROUTES.theory = () => {
+  const items = [
+    ["P1", "Purpose of data annotations (dual purpose)"],
+    ["P2", "What a migration is, and the two commands"],
+    ["P3", "Composite key on a join entity (HasKey)"],
+    ["P4", "Post–Redirect–Get and constructor injection"],
+    ["P5", "@model and strongly typed Razor views"],
+    ["P6", "Tag helpers and a ViewBag SelectList dropdown"],
+    ["P7", "ViewBag versus TempData"],
+    ["P8", "REST, stateless, and HTTP verbs mapped to CRUD"],
+  ];
+  const lis = items.map(([id, t]) => `<li><a href="#/quiz/${id}">${esc(id)}</a> — ${esc(t)}</li>`).join("");
+  return [`<h2>📘 Theory walkthrough</h2>
+    <div class="note">Carina walks the most likely theory questions across P1–P8 from the study-guide bank. Each question is on screen, then a TRY IT pause, a handwritten model answer with mark-earning keywords highlighted, and a <b>Study Guide §X, p.Y</b> callout from the Learner Guide.</div>
+    ${lessonVideosHTML("theory", "theory")}
+    <div class="card"><h3>Questions covered</h3><ol>${lis}</ol>
+      <div class="row"><a class="btn sm" href="#/quiz/ALL">Mixed theory quiz</a><a class="btn sm sec" href="#/videos">All videos</a><a class="btn sm sec" href="#/cheat">Cheatsheet</a></div>
+    </div>`, () => vidWire()];
 };
 /* ---------- pointer map ---------- */
 function pointerSection(sid) {
@@ -667,7 +716,7 @@ ROUTES.map = () => {
     return `<div class="card mapcard"><h3 style="margin:0 0 4px"><a href="#/pointer/${s.id}">${PEMO[s.id] || ""} ${esc(s.title)}</a></h3>${mapChips(s.id)}<p class="muted" style="margin:0 0 8px">${esc((m.sg || []).slice(0, 3).join(" · "))}</p>
     <div class="row"><a class="btn sm sec" href="#/pointer/${s.id}">Open the full map</a><a class="btn sm sec" href="#/s/${s.id}">Lab section</a><a class="btn sm sec" href="#/quiz/${s.id}">Quiz</a><a class="btn sm sec" href="#/reels/${s.id}">Reel</a><a class="btn sm sec" href="#/videos">Videos</a>${D.study[s.id] ? `<a class="btn sm sec" href="${esc(L.vaia_url)}" target="_blank" rel="noopener">Vaia: ${esc(D.study[s.id].tag)}</a>` : ""}</div></div>`; }).join("");
   return [`<h2>🗺 Resource map</h2><div class="note">Every source, parked under the exam pointers: study guide pages, lecturer slides, CA / past-paper questions, Flow steps, your videos with chapter jumps, reels, Vaia (tag filter) and NotebookLM.</div>${mapJump()}
-  <div class="row" style="margin:0 0 14px"><a class="btn sm sec" href="#/reels">Reels</a><a class="btn sm sec" href="#/videos">Videos</a><a class="btn sm sec" href="#/study">Vaia + NotebookLM per pointer</a><a class="btn sm sec" href="${esc(L.vaia_url)}" target="_blank" rel="noopener">Vaia set 71309505</a><a class="btn sm sec" href="${esc(L.nb_url)}" target="_blank" rel="noopener">NotebookLM notebook</a></div>${cards}`, null];
+  <div class="row" style="margin:0 0 14px"><a class="btn sm sec" href="#/theory">Theory video</a><a class="btn sm sec" href="#/reels">Reels</a><a class="btn sm sec" href="#/videos">Videos</a><a class="btn sm sec" href="#/study">Vaia + NotebookLM per pointer</a><a class="btn sm sec" href="${esc(L.vaia_url)}" target="_blank" rel="noopener">Vaia set 71309505</a><a class="btn sm sec" href="${esc(L.nb_url)}" target="_blank" rel="noopener">NotebookLM notebook</a></div>${cards}`, null];
 };
 ROUTES.pointer = p => { const sid = p[1]; if (!secById[sid]) return ROUTES.map();
   return [`<h2>${PEMO[sid] || ""} ${esc(secById[sid].title)}</h2><div class="note">Exact locations in every source, plus your progress on this pointer.</div>${mapJump(sid)}${mapChips(sid)}${pointerSection(sid)}`, () => { vidWire(); reelWire(); }]; };
@@ -840,6 +889,7 @@ mockPage = function () {
 };
 mockWire = function () {
   _mockWire();
+  vidWire();
   const M = D.mock, m = S.mock;
   if (!m || !m.done) return;
   // auto-mark every item once finished, and inject the rubric under each item
@@ -937,19 +987,20 @@ ROUTES.study = () => {
       <div class="card"><h3>OneDrive Carina videos</h3><p><a href="${esc(L.onedrive_videos || L.onedrive)}" target="_blank" rel="noopener">Open the Carina videos folder</a></p><p class="muted">Reteach videos for P1–P8, plus the practice-paper set to watch after you attempt a paper.</p></div>
     </div>
     <div class="card"><h3>Practice-paper Carina videos (watch after attempting)</h3>
-      <p class="muted">Do not use these as the lab mock — they walk the Aphane practice paper. Attempt first, then watch.</p>
-      <ul>${pv.map(v => `<li><a href="${esc(v.url)}" target="_blank" rel="noopener">${esc(v.title)}</a></li>`).join("")}</ul>
+      <p class="muted">Do not use these as the lab mock — they walk the Aphane practice paper. Attempt first, then watch them inside the lab.</p>
+      ${lessonVideosHTML(null, "practice")}
     </div>
-    ${D.secs.map(s => D.study[s.id] ? `<h3>${esc(s.title)}${s.extra ? ` <span class="modbadge">module, not on pointer list</span>` : ""}</h3>${studyCard(s.id)}` : "").join("")}`, null];
+    ${D.secs.map(s => D.study[s.id] ? `<h3>${esc(s.title)}${s.extra ? ` <span class="modbadge">module, not on pointer list</span>` : ""}</h3>${studyCard(s.id)}` : "").join("")}`, () => vidWire()];
 };
 
 const _mockPagePrev = mockPage;
 mockPage = function () {
   let html = _mockPagePrev();
   const vids = D.practice_videos || [];
-  if (vids.length) html += `<div class="card"><h3>Practice-paper Carina videos (watch after attempting)</h3><p class="muted">These walk the Aphane practice paper, not this mock. Attempt this mock first, export for Carina, then watch.</p><ul>${vids.map(v => `<li><a href="${esc(v.url)}" target="_blank" rel="noopener">${esc(v.title)}</a></li>`).join("")}</ul><p class="src"><a href="${esc((D.study_links||{}).onedrive_videos || "#/study")}" target="_blank" rel="noopener">Open the full OneDrive folder</a></p></div>`;
+  if (vids.length) html += `<div class="card"><h3>Practice-paper Carina videos (watch after attempting)</h3><p class="muted">These walk the Aphane practice paper, not this mock. Attempt this mock first, export for Carina, then watch them inside the lab.</p>${lessonVideosHTML(null, "practice")}</div>`;
   return html;
 };
+
 
 /* file-based sync + tolerant gzip codes */
 const SYNC2 = "PRG742LAB2:", SYNC1 = "PRG742LAB1:";
