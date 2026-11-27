@@ -17,7 +17,7 @@ Exam: Friday 4 December 2026 (Africa/Johannesburg). Scope: the eight exam pointe
 - Theory questions with rubric marking: type an attempt, then Check. The model answer unlocks after you try. Full marks also shows *another way of saying it is…*
 - One write-from-scratch C# `#TODO` set per pointer (requirements + a minimal stub, hidden model solution, regex checks). Mr Lunga does not set fill-in-the-blank papers.
 - Flow mode (P1–P8 in order) and a timed 3-hour original mock (Section A theory, B models + DbContext, C controller + views) with **Export for Carina**. The Aphane practice paper is not embedded; its nine Carina walkthroughs are linked as *watch after attempting*.
-- Carina reteach videos for P1–P8, linked from the OneDrive folder (full quality). Lite copies are not in this repo — the files are too large for the git connector. Short YouTube clips (≤ 10 minutes) play from youtube-nocookie with `rel=0`.
+- All Carina videos (8 reteach, 9 practice-paper walkthroughs, and the theory walkthrough at `#/theory`) play inside the lab as small lite copies (`videos_lite/`, 480p, burned-in subs; large files are split into `.b64` parts and reassembled into a Blob URL). Practice-paper walkthroughs stay locked until you attempt. Full-quality files stay in the OneDrive folder. Short YouTube clips (≤ 10 minutes) play from youtube-nocookie with `rel=0`.
 - Resources: Vaia set 71309505, the NotebookLM notebook, the GitHub workbook, and the OneDrive Carina videos folder. No new keycards.
 
 Progress stays in this browser (`localStorage` + IndexedDB `prg742lab`). Use Settings → Download / Share / Load sync file (tolerant gzip codes too) to move it between devices. Themes, XP and streaks are included.
