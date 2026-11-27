@@ -1,0 +1,1118 @@
+/* PRG742 Practice Lab: C# / ASP.NET Core MVC // TODO lab.
+   C# cannot run in the browser: each TODO is checked by key-element regex (normCode) and then self-marked. */
+(function () {
+"use strict";
+const D = window.PRG, KEY = "prg742lab", $ = (s, r) => (r || document).querySelector(s), main = $("#main");
+const esc = s => String(s == null ? "" : s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const secById = Object.fromEntries(D.secs.map(s => [s.id, s]));
+const exById = Object.fromEntries(D.ex.map(e => [e.id, e]));
+const qById = Object.fromEntries(D.quiz.map(q => [q.id, q]));
+const LV = ["easy", "medium", "hard"];
+const fById = Object.fromEntries((D.flow || []).map(e => [e.id, e]));
+const ROUTES = {};
+
+/* ---------- storage: localStorage + IndexedDB mirror, file-based sync ---------- */
+let S = { v: 1, xp: 0, streak: 0, ex: {}, quiz: {}, cards: {}, vw: {}, fill: {}, reels: {}, mock: null, t: 0 };
+try { const j = JSON.parse(localStorage.getItem(KEY + ".state") || "null"); if (j) S = Object.assign(S, j); } catch (e) {}
+let idb = null;
+try {
+  const rq = indexedDB.open(KEY, 1);
+  rq.onupgradeneeded = () => rq.result.createObjectStore("kv");
+  rq.onsuccess = () => {
+    idb = rq.result;
+    const g = idb.transaction("kv").objectStore("kv").get("state");
+    g.onsuccess = () => { if (g.result && (g.result.t || 0) > (S.t || 0)) { S = merge(S, g.result); localStorage.setItem(KEY + ".state", JSON.stringify(S)); render(); } };
+  };
+} catch (e) {}
+function save() {
+  S.t = Date.now();
+  try { localStorage.setItem(KEY + ".state", JSON.stringify(S)); } catch (e) {}
+  try { if (idb) idb.transaction("kv", "readwrite").objectStore("kv").put(JSON.parse(JSON.stringify(S)), "state"); } catch (e) {}
+  chips();
+}
+function merge(a, b) {  // newer record wins, per item
+  const out = JSON.parse(JSON.stringify(a));
+  for (const k of ["ex", "quiz", "cards", "vw", "fill"]) {
+    out[k] = out[k] || {};
+    for (const [id, r] of Object.entries(b[k] || {})) if (!out[k][id] || (r.t || 0) > (out[k][id].t || 0)) out[k][id] = r;
+  }
+  out.reels = Object.assign({}, a.reels || {}); for (const [d, n] of Object.entries(b.reels || {})) out.reels[d] = Math.max(out.reels[d] || 0, n);
+  out.xp = Math.max(a.xp || 0, b.xp || 0); out.streak = Math.max(a.streak || 0, b.streak || 0);
+  if (b.mock && (!a.mock || (b.mock.t || 0) > (a.mock.t || 0))) out.mock = b.mock;
+  out.t = Math.max(a.t || 0, b.t || 0); return out;
+}
+function download(name, text, type) {
+  const blob = new Blob([text], { type: type || "text/plain" }), a = document.createElement("a");
+  a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click();
+  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
+}
+const stamp = () => { const d = new Date(), p = n => String(n).padStart(2, "0"); return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}`; };
+function addXP(n) { S.xp = (S.xp || 0) + n; save(); }
+
+/* ---------- key-element checks (must match src/checks.py norm) ---------- */
+function normCode(code, lang, raw) {
+  code = String(code || "");
+  if (!raw) {
+    if (lang === "xml") code = code.replace(/<!--[\s\S]*?-->/g, " ");
+    else if (lang === "bash") code = code.replace(/^\s*#.*$/gm, " ");
+    else if (lang === "sql") code = code.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/--[^\n]*/g, " ");
+    else code = code.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/\/\/(?=(?:[^"\n]*"[^"\n]*")*[^"\n]*$).*$/gm, " ");
+  }
+  return code.replace(/\s+/g, " ").replace(/\s*([(){}\[\];,=<>.+\-*/!?:&|"@])\s*/g, "$1").trim();
+}
+function countRe(rx, t) { try { return (t.match(new RegExp(rx, "gi")) || []).length; } catch (e) { return 0; } }
+function runChecks(ex, codes) {
+  const res = {};
+  for (const c of ex.checks) {
+    const f = ex.files[c.file], t = normCode(codes[c.file], f.lang, c.raw), k = countRe(c.re, t);
+    const ok = ("min" in c) ? k >= c.min : k <= c.max;
+    (res[c.todo] = res[c.todo] || []).push({ ok, label: c.label, need: c.min, have: k, max: c.max });
+  }
+  return res;
+}
+window.PRG_normCode = normCode; window.PRG_runChecks = runChecks;
+
+/* ---------- shell: nav, chips, theme ---------- */
+const THEMES = [["light", "Light"], ["dark", "Dark"], ["dracula", "Dracula"], ["futuristic", "Futuristic"], ["solarized", "Solarized"], ["contrast", "High Contrast"]];
+function setTheme(t) {
+  const d = document.documentElement;
+  if (t === "light") d.removeAttribute("data-theme"); else d.setAttribute("data-theme", t);
+  try { localStorage.setItem(KEY + ".theme", t); } catch (e) {}
+}
+function chips() {
+  $("#xpChip").textContent = "⭐ " + (S.xp || 0); $("#streakChip").textContent = "🔥 " + (S.streak || 0);
+  const m = S.mock, mc = $("#mockChip");
+  if (m && m.start && !m.done) { mc.style.display = ""; mc.textContent = "⏱ " + fmtLeft(m); } else mc.style.display = "none";
+}
+function fmtLeft(m) {
+  const left = Math.max(0, m.start + D.mock.mins * 60000 - Date.now()), h = Math.floor(left / 3600000), mi = Math.floor(left / 60000) % 60, s = Math.floor(left / 1000) % 60;
+  return `${h}:${String(mi).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+}
+setInterval(() => { chips(); const t = $("#mockTimer"); if (t && S.mock && !S.mock.done) t.textContent = fmtLeft(S.mock); }, 1000);
+function exDone(id) { const r = S.ex[id]; return r && r.done; }
+function secStats(sid) {
+  const ex = D.ex.filter(e => e.sec === sid), q = D.quiz.filter(x => x.sec === sid);
+  return { ex: ex.length, exDone: ex.filter(e => exDone(e.id)).length, q: q.length, qDone: q.filter(x => S.quiz[x.id]).length };
+}
+function nav() {
+  const h = location.hash || "#/";
+  const link = (href, label, tick) => `<a href="${href}" class="${h === href || (href !== "#/" && h.startsWith(href + "/")) ? "active" : ""}">${label}${tick ? `<span class="tick">${tick}</span>` : ""}</a>`;
+  const EMO = { P1: "🧱", P2: "🗄️", P3: "🔗", P4: "🎛️", P5: "🪟", P6: "📝", P7: "⚡", P8: "🌐", Ch1: "📘", Ch5: "🔐" };
+  let s = link("#/", "🏠 Home");
+  s += "<h6>Exam pointers</h6>";
+  for (const x of D.secs.filter(z => !z.extra)) { const st = secStats(x.id); s += link("#/s/" + x.id, (EMO[x.id] || "") + " " + esc(x.short), `${st.exDone}/${st.ex || 0}`); }
+  s += "<h6>Module extras</h6>";
+  for (const x of D.secs.filter(z => z.extra)) { const st = secStats(x.id); s += link("#/s/" + x.id, (EMO[x.id] || "") + " " + esc(x.short), st.ex ? `${st.exDone}/${st.ex}` : `${st.qDone}/${st.q}`); }
+  s += "<h6>Challenge</h6>" + link("#/flow", "🌊 Flow mode", flowTick()) + link("#/mock", "⏱ Timed mock (3 h)");
+  s += "<h6>Practise</h6>" + link("#/quiz/ALL", "🧠 Mixed quiz") + link("#/cheat", "🧾 Cheatsheet (print)") + link("#/plan", "🗓 Game plan");
+  s += "<h6>Study map</h6>" + link("#/map", "🗺 Resource map") + link("#/videos", "🎬 Carina videos") + link("#/reels", "📱 Reels feed") + link("#/study", "📚 Resources");
+  s += "<h6>Appearance</h6>" + link("#/settings", "⚙️ Themes, sync, export");
+  $("#nav").innerHTML = s;
+}
+$("#menuBtn").addEventListener("click", () => document.body.classList.toggle("nav-open"));
+$("#scrim").addEventListener("click", () => document.body.classList.remove("nav-open"));
+window.addEventListener("hashchange", () => { document.body.classList.remove("nav-open"); render(); window.scrollTo(0, 0); });
+
+/* ---------- views ---------- */
+function home() {
+  let cards = "";
+  for (const x of D.secs) {
+    const st = secStats(x.id), pc = st.ex ? Math.round(100 * st.exDone / st.ex) : 0;
+    const lv = LV.map(l => { const n = D.ex.filter(e => e.sec === x.id && e.level === l); return `<span class="lvl ${l}">${l} ${n.filter(e => exDone(e.id)).length}/${n.length}</span>`; }).join("");
+    cards += `<div class="card"><h3 style="margin:4px 0"><a href="#/pointer/${x.id}">${esc(x.title)}</a>${x.extra ? `<span class="modbadge">module, not on pointer list</span>` : ""}</h3><p class="muted" style="margin:4px 0">${esc(x.pointer)}</p>
+      <div class="prog"><i style="width:${pc}%"></i></div><div>${lv}</div><p class="src">Quiz ${st.qDone}/${st.q}</p>
+      <div class="row"><a class="btn sm" href="#/pointer/${x.id}">Open pointer</a><a class="btn sm" href="#/s/${x.id}">Lesson</a><a class="btn sm sec" href="#/s/${x.id}/code">// TODO</a><a class="btn sm sec" href="#/quiz/${x.id}">Quiz</a></div></div>`;
+  }
+  return `<h2>PRG742 Practice Lab</h2>
+  <div class="note"><b>Exam:</b> Friday 4 December 2026 (Africa/Johannesburg). Lecturer: Mr Lunga. Standing scope is the <b>eight exam pointers</b> plus Learner Guide chapters 1–6. Papers and PDFs are mostly by Mr T. Aphane. Write C# from scratch — this lab uses requirements plus a minimal stub, not blanks.</div>
+  <div class="note">C# cannot run in the browser, so <b>Check</b> uses regex / string checks for the names the memo typically marks, then you <b>reveal and self-mark</b> against the commented model answer. Run the same code in Visual Studio / <code>dotnet</code> when you can. Model answers stay locked until you type an attempt and press Check.</div>
+  <div class="row"><a class="btn" href="#/flow">🌊 Start Flow mode (pointers in order)</a><a class="btn sec" href="#/map">🗺 Pointer map</a><a class="btn sec" href="#/mock">⏱ Timed mock (3 h)</a><a class="btn sec" href="#/cheat">🧾 Cheatsheet</a><a class="btn sec" href="#/videos">🎬 Carina videos</a><a class="btn sec" href="#/study">📚 Resources</a><a class="btn sec" href="#/reels">📱 Reels</a></div>
+  <h3>Pointers and module extras</h3><div class="grid2">${cards}</div>
+  <div class="card"><h3>Exam-morning keyword card</h3>${D.home.keywords}</div>
+  <details class="card"><summary><b>Exam facts and how answers earn marks</b></summary>${D.home.facts}</details>
+  <details class="card"><summary><b>Source clashes (know both, follow the paper)</b></summary>${D.home.clashes}</details>
+  <p class="src">Built ${esc(D.built)}. Sources: Mr Lunga / Mr Aphane module pack (study guide, practice questions, CA 2025, class recordings) plus Carina reteach videos. Existing Vaia set 71309505 and the NotebookLM notebook are linked from Resources — no new keycards here. Model answers stay hidden until you attempt.</p>`;
+}
+function plan() {
+  return `<h2>Game plan to Friday 4 December 2026</h2><div class="card"><ol>
+  <li><b>This weekend:</b> P1 models + annotations, then P2 DbContext and migrations. Watch the Carina reteach, then write the TODO from scratch and Check.</li>
+  <li><b>Early next week:</b> P3 relationships, P4 controllers, P5 Razor views — lesson, theory, then the write-from-scratch set. Use Flow mode to stay in order.</li>
+  <li><b>Mid week:</b> P6 forms and model binding, P7 async / seed / ViewBag / TempData, P8 Web API theory. Do the typed theory questions (attempt first — the model unlocks after Check).</li>
+  <li><b>Module extras (not on the pointer list, still in the guide):</b> <a href="#/pointer/Ch1">Chapter 1 intro</a> and <a href="#/pointer/Ch5">Chapter 5 Auth / RBAC</a>.</li>
+  <li><b>Two days out:</b> this lab's <a href="#/mock">timed 3-hour mock</a> (original paper, same A / B / C shape). Export for Carina, then watch the nine practice-paper Carina videos — after you have attempted, not before.</li>
+  <li><b>Exam morning:</b> the keyword card on the Home page only.</li></ol>
+  <p class="muted">Each TODO session: read the requirements → write from the stub → Check → reveal the model → self-mark → run it in Visual Studio when you can.</p></div>`;
+}
+function secPage(sid, tab) {
+  const x = secById[sid]; if (!x) return "<p>Unknown section.</p>";
+  tab = tab || "lesson";
+  const t = (k, l) => `<a href="#/s/${sid}/${k}" class="${tab === k ? "on" : ""}">${l}</a>`;
+  let body = "";
+  if (tab === "lesson") body = (D.lessons[sid] || []).map(l => `<details class="card" ${l.id === "ffz" || (D.lessons[sid].length === 1) ? "open" : ""}><summary><b>${esc(l.title)}</b></summary><p class="src"><b>Source:</b> ${esc(l.source)}</p>${l.html}</details>`).join("");
+  if (tab === "code") body = LV.map(l => {
+    const list = D.ex.filter(e => e.sec === sid && e.level === l);
+    return `<h3><span class="lvl ${l}">${l}</span> ${list.length} TODO set${list.length === 1 ? "" : "s"}</h3>` + list.map(e => {
+      const r = S.ex[e.id] || {};
+      return `<a class="card" style="display:block;text-decoration:none;color:inherit" href="#/ex/${e.id}"><b>${r.done ? "✅ " : r.checks ? "🟡 " : ""}${esc(e.title)}</b>${e.marks ? ` · ${e.marks} marks` : ""}<div class="src">${esc(e.files.filter(f => !f.given).map(f => f.name).join(", "))} · ${esc((e.source || "").slice(0, 140))}${(e.source || "").length > 140 ? "…" : ""}</div></a>`;
+    }).join("");
+  }).join("");
+  if (tab === "quiz") body = `<p><a class="btn" href="#/quiz/${sid}">Start the ${esc(x.short)} quiz (${D.quiz.filter(q => q.sec === sid).length} questions)</a></p>`;
+  if (tab === "cards") body = studyCard(sid);
+  if (tab === "videos") { body = lessonVideosHTML(sid) + "<h3>Reels for this pointer</h3>" + reelsHTML(sid); }
+  if (tab === "map") body = pointerSection(sid);
+  return `<h2>${esc(x.title)}${x.extra ? `<span class="modbadge">module, not on pointer list</span>` : ""}</h2><p class="muted">${esc(x.pointer)}</p><div class="tabs">${t("lesson", "📖 Lesson")}${t("code", "💻 // TODO code")}${t("quiz", "🧠 Quiz")}${t("cards", "🎓 Vaia + 📓 NB")}${t("map", "🗺 Map")}${t("videos", "🎬 Videos")}</div>${studyBtns(sid)}${body}`;
+}
+
+/* ---------- exercise ---------- */
+let cur = null;
+function exPage(id, flow) {
+  const e = (flow ? fById : exById)[id]; if (!e) return "<p>Unknown exercise.</p>";
+  const r = S.ex[id] = S.ex[id] || { codes: e.files.map(f => f.skeleton), checks: 0, hints: 0, revealed: false, peeked: false, self: {}, opened: 0 };
+  if (!r.codes || r.codes.length !== e.files.length) r.codes = e.files.map(f => f.skeleton);
+  r.opened = (r.opened || 0) + 1; r.t = Date.now(); save();
+  cur = { e, r, file: e.files.findIndex(f => !f.given), flow: !!flow };
+  const todos = [...new Set(e.checks.map(c => c.todo))].sort((a, b) => a - b);
+  const tasks = e.tasks && e.tasks.length ? `<ul>${e.tasks.map(([n, m, d]) => `<li><b>TODO ${n}</b> [${m}]: ${esc(d)}</li>`).join("")}</ul>` : "";
+  const same = flow ? D.flow : D.ex.filter(x => x.sec === e.sec), i = same.indexOf(e);
+  return `<p>${flow ? `<a href="#/flow">← Flow mode</a> · step ${i + 1} of ${same.length} · ${esc(secById[e.sec].short)}` : `<a href="#/s/${e.sec}/code">← ${esc(secById[e.sec].short)} TODO sets</a>`}</p>
+  <h2><span class="lvl ${flow ? "flow" : e.level}">${flow ? esc(e.group) : e.level}</span>${esc(e.title)}${e.marks ? ` <small class="muted">(${e.marks} marks)</small>` : ""}</h2>
+  <p class="src"><b>Source:</b> ${esc(e.source)}<br><b>From:</b> ${esc(e.origin)}</p>
+  <div class="card">${e.task}${tasks}</div>
+  <div class="ftabs">${e.files.map((f, k) => `<button class="sec ${k === cur.file ? "on" : ""}" data-f="${k}">${esc(f.name)}${f.given ? " (given)" : ""}</button>`).join("")}</div>
+  <textarea id="code" class="code" spellcheck="false" autocapitalize="off" autocomplete="off"></textarea>
+  <div class="row"><button id="bCheck">✔ Check my code</button><button id="bHint" class="sec">💡 Hint</button><button id="bShow" class="warn">👀 Model answer</button>
+  <button id="bExport" class="sec">⬇ Export .${e.files[cur.file].lang === "xml" ? "xml" : e.files[cur.file].lang === "java" ? "java" : "txt"}</button><button id="bReset" class="sec">↺ Reset</button></div>
+  <div id="hints"></div><div id="res"></div><div id="model"></div><div id="selfmark"></div>${flow ? `<div id="interp"></div>` : ""}
+  <div class="row">${i > 0 ? `<a class="btn sec" href="#/${flow ? "f" : "ex"}/${same[i - 1].id}">← Previous</a>` : ""}${i < same.length - 1 ? `<a class="btn sec" href="#/${flow ? "f" : "ex"}/${same[i + 1].id}">Next →</a>` : ""}</div>`;
+}
+function exWire() {
+  const { e, r } = cur, ta = $("#code");
+  const load = () => { const f = e.files[cur.file]; ta.value = r.codes[cur.file]; ta.readOnly = !!f.given; fit(ta); };
+  load();
+  ta.addEventListener("input", () => { r.codes[cur.file] = ta.value; r.t = Date.now(); fit(ta); saveSoon(); });
+  ta.addEventListener("keydown", ev => { if (ev.key === "Tab" && !ta.readOnly) { ev.preventDefault(); const s = ta.selectionStart; ta.setRangeText("    ", s, ta.selectionEnd, "end"); ta.dispatchEvent(new Event("input")); } });
+  document.querySelectorAll(".ftabs button").forEach(b => b.onclick = () => { cur.file = +b.dataset.f; document.querySelectorAll(".ftabs button").forEach(x => x.classList.toggle("on", x === b)); load(); });
+  $("#bCheck").onclick = () => {
+    const res = runChecks(e, r.codes); r.checks = (r.checks || 0) + 1; r.t = Date.now();
+    const out = feedbackAll(e, r, res); const all = out.all, html = out.html;
+    r.lastAll = all; r.lastMarks = out.got + "/" + out.tot; if (all && !r.xpCheck) { r.xpCheck = 1; addXP(10); }
+    save(); $("#res").innerHTML = html;
+  };
+  $("#bHint").onclick = () => {
+    r.hints = Math.min((r.hints || 0) + 1, e.hints.length); save();
+    $("#hints").innerHTML = e.hints.length ? e.hints.slice(0, r.hints).map((h, k) => `<div class="fb info">💡 Hint ${k + 1}/${e.hints.length}: ${esc(h)}</div>`).join("") : `<div class="fb info">No extra hints: use the TODO comments.</div>`;
+  };
+  $("#bShow").onclick = () => {
+    if (!r.checks && !r.revealed && !confirm("You haven't checked an attempt yet. Show the model answer anyway? (It is logged as a peek.)")) return;
+    if (!r.checks) r.peeked = true;
+    r.revealed = true; save(); showModel();
+  };
+  $("#bExport").onclick = () => exportEx(e, r);
+  $("#bReset").onclick = () => { if (confirm("Reset this file to the skeleton?")) { r.codes[cur.file] = e.files[cur.file].skeleton; save(); load(); } };
+  if (r.revealed) showModel();
+  if (cur.flow) interpWire();
+}
+let saveT = 0; function saveSoon() { clearTimeout(saveT); saveT = setTimeout(save, 600); }
+function fit(ta) { ta.style.height = "auto"; ta.style.height = (ta.scrollHeight + 4) + "px"; }
+function annHTML(f) {
+  const cm = f.lang === "xml" ? ["<!-- ", " -->"] : f.lang === "bash" ? ["# ", ""] : ["// ", ""];
+  return `<div class="codebox"><div class="cbhead"><span>${esc(f.name)} · model answer</span></div><div class="annwrap" style="border:0"><table class="ann">${f.ann.map(([l, n]) => `<tr><td class="c">${esc(l) || " "}</td><td class="n">${n ? esc(cm[0] + n + cm[1]) : ""}</td></tr>`).join("")}</table></div></div>`;
+}
+function showModel() {
+  const { e, r } = cur;
+  $("#model").innerHTML = `<h3>Model answer ${r.peeked ? '<small class="muted">(peeked before attempting)</small>' : ""}</h3>` + e.files.filter(f => !f.given).map(annHTML).join("") +
+    (e.markscheme ? `<div class="card"><b>Marks</b>${e.markscheme}</div>` : "") + (e.mistakes ? `<div class="note"><b>Common mistakes:</b> ${esc(e.mistakes)}</div>` : "") + `<p class="src"><b>Source:</b> ${esc(e.source)}</p>`;
+  const todos = [...new Set(e.checks.map(c => c.todo))].sort((a, b) => a - b), mk = Object.fromEntries((e.tasks || []).map(([n, m]) => [n, m]));
+  const tot = todos.reduce((a, n) => a + (mk[n] || 1), 0);
+  const paint = () => {
+    const got = todos.reduce((a, n) => a + (r.self[n] ? (mk[n] || 1) : 0), 0);
+    $("#selfmark").innerHTML = `<div class="card"><h3>Self-mark</h3>${todos.map(n => `<label style="display:block;margin:6px 0"><input type="checkbox" data-n="${n}" ${r.self[n] ? "checked" : ""}> TODO ${n}${mk[n] ? ` [${mk[n]}]` : ""}: my version matches the model (same idea, exact names)</label>`).join("")}
+      <p><b>${got} / ${tot}</b> ${got === tot ? "✅ Done. Export it and run it in Visual Studio or with dotnet." : ""}</p></div>`;
+    document.querySelectorAll("#selfmark input").forEach(cb => cb.onchange = () => {
+      r.self[cb.dataset.n] = cb.checked; const all = todos.every(n => r.self[n]);
+      if (all && !r.done) { r.done = true; addXP(r.peeked ? 10 : 25); S.streak = (S.streak || 0) + 1; }
+      if (!all) r.done = false; r.t = Date.now(); save(); paint(); nav();
+    });
+  };
+  paint();
+}
+function commentBlock(lang, lines) {
+  if (lang === "xml") return "<!--\n" + lines.map(l => "  " + String(l).replace(/--/g, "- -")).join("\n") + "\n-->\n";
+  if (lang === "bash") return lines.map(l => "# " + l).join("\n") + "\n";
+  return "/*\n" + lines.map(l => " * " + String(l).replace(/\*\//g, "* /")).join("\n") + "\n */\n";
+}
+function stripHTML(h) { const d = document.createElement("div"); d.innerHTML = h || ""; return d.textContent.trim(); }
+function exportEx(e, r) {
+  const res = runChecks(e, r.codes), out = [];
+  e.files.forEach((f, k) => {
+    if (f.given) return;
+    const head = [`PRG742 Practice Lab export · ${new Date().toLocaleString()}`, `${e.title} (${e.level}${e.marks ? ", " + e.marks + " marks" : ""}) · ${e.sec}`, `Source: ${e.source}`, "",
+      "QUESTION:", ...stripHTML(e.task).split("\n"), ...(e.tasks || []).map(([n, m, d]) => `TODO ${n} [${m}]: ${d}`), "",
+      "CHECK RESULTS:", ...Object.keys(res).map(n => `TODO ${n}: ${res[n].every(x => x.ok) ? "all key elements found" : "missing: " + res[n].filter(x => !x.ok).map(x => x.label).join(", ")}`),
+      `Self-mark: ${Object.keys(r.self || {}).filter(n => r.self[n]).map(n => "TODO " + n).join(", ") || "not yet"} · checks run: ${r.checks || 0} · hints: ${r.hints || 0} · peeked before attempt: ${r.peeked ? "yes" : "no"}`, "",
+      "YOUR ANSWER follows. The commented MODEL ANSWER is at the bottom."];
+    const cm = f.lang === "xml" ? null : f.lang === "bash" ? "# " : "// ";
+    const model = f.ann.map(([l, n]) => !n ? l : cm ? `${l}${" ".repeat(Math.max(1, 60 - l.length))}${cm}${n}` : null);
+    let txt = commentBlock(f.lang, head) + "\n" + r.codes[k].replace(/\s+$/, "") + "\n\n";
+    if (f.lang === "xml") txt += commentBlock("xml", ["MODEL ANSWER (line | note):", ...f.ann.map(([l, n]) => l + (n ? "   | " + n : ""))]);
+    else txt += commentBlock(f.lang, ["MODEL ANSWER (every line commented):"]) + (f.lang === "java" ? "/* --- model --- */\n" : "") + model.map(l => (f.lang === "java" ? "// " : "") + l).join("\n") + "\n";
+    if (e.mistakes) txt += "\n" + commentBlock(f.lang, ["COMMON MISTAKES: " + e.mistakes]);
+    out.push([f.name.replace(/\.(\w+)$/, `_${e.id}_${stamp()}.$1`), txt]);
+  });
+  out.forEach(([n, t], k) => setTimeout(() => download(n, t), k * 400));
+}
+
+/* ---------- quiz (SoloLearn style: one at a time, MCQ or short answer + self-mark) ---------- */
+let QZ = null;
+function quizStart(sid) {
+  const pool = D.quiz.filter(q => sid === "ALL" ? (q.sec !== "MOCK" && !q.mockOnly) : q.sec === sid);
+  const order = pool.slice().sort((a, b) => ((S.quiz[a.id] && S.quiz[a.id].ok) ? 1 : 0) - ((S.quiz[b.id] && S.quiz[b.id].ok) ? 1 : 0) || Math.random() - .5);
+  QZ = { sid, list: order.slice(0, sid === "ALL" ? 15 : order.length), i: 0, right: 0, missed: [] };
+}
+function quizPage(sid) {
+  if (!QZ || QZ.sid !== sid) quizStart(sid);
+  const z = QZ;
+  if (z.i >= z.list.length) {
+    return `<h2>Quiz done: ${z.right}/${z.list.length}</h2><div class="card"><h3>CATCH-UP</h3>${z.missed.length ? "<ul>" + z.missed.map(q => `<li>${esc(q.title)} <span class="src">(${esc(q.source)})</span></li>`).join("") + "</ul>" : "<p>Nothing missed. 🔥</p>"}</div>
+      <div class="row"><button id="qAgain">Again</button><a class="btn sec" href="${sid === "ALL" ? "#/" : "#/s/" + sid + "/code"}">Go code</a></div>`;
+  }
+  const q = z.list[z.i];
+  const body = q.kind === "mcq" ? q.choices.map((c, k) => `<button class="choice" data-k="${k}">${"ABCDE"[k]}. ${c}</button>`).join("")
+    : `<textarea class="tx" id="qa" placeholder="Answer like the paper: definition + how it works + example / code"></textarea><button id="qShow">Show model answer</button>`;
+  return `<p class="muted">${esc(sid === "ALL" ? "Mixed" : secById[sid].short)} · question ${z.i + 1} of ${z.list.length}</p><div class="prog"><i style="width:${100 * z.i / z.list.length}%"></i></div>
+    <div class="card"><h3>${esc(q.title)}${q.marks > 1 ? ` <small class="muted">(${q.marks} marks)</small>` : ""}</h3>${q.stem}${body}<div id="qfb"></div></div><p class="src"><b>Source:</b> ${esc(q.source)}</p>`;
+}
+function quizWire(sid) {
+  const z = QZ; if ($("#qAgain")) { $("#qAgain").onclick = () => { quizStart(sid); render(); }; return; }
+  const q = z.list[z.i], next = `<button id="qNext">Next →</button>`;
+  const rec = ok => { S.quiz[q.id] = { ok, t: Date.now() }; if (ok) { z.right++; S.streak = (S.streak || 0) + 1; addXP(5); } else { z.missed.push(q); S.streak = 0; save(); } };
+  if (q.kind === "mcq") document.querySelectorAll(".choice").forEach(b => b.onclick = () => {
+    const k = +b.dataset.k, ok = k === q.answer;
+    document.querySelectorAll(".choice").forEach(x => { x.disabled = true; if (+x.dataset.k === q.answer) x.classList.add("ok"); });
+    if (!ok) b.classList.add("no"); rec(ok);
+    $("#qfb").innerHTML = `<div class="fb ${ok ? "ok" : "no"}">${ok ? "Correct" : "Not quite"}</div><div class="card">${q.answer_html}</div>${next}`; wireNext();
+  });
+  else $("#qShow").onclick = () => {
+    $("#qShow").remove();
+    $("#qfb").innerHTML = `<div class="card"><b>Model answer</b>${q.answer_html}</div><p>How did you do?</p><div class="row"><button id="sGot">Got it</button><button id="sPart" class="sec">Partly</button><button id="sMiss" class="warn">Missed</button></div>`;
+    $("#sGot").onclick = () => { rec(true); z.i++; render(); }; $("#sPart").onclick = () => { rec(false); z.i++; render(); }; $("#sMiss").onclick = () => { rec(false); z.i++; render(); };
+  };
+  function wireNext() { $("#qNext").onclick = () => { z.i++; render(); }; }
+}
+
+/* ---------- videos & reels ---------- */
+function videosHTML(sid) {
+  const list = D.videos.filter(v => !sid || v.sec === sid || v.sec === "ALL");
+  let h = "";
+  if (!sid) h += D.local_videos.map(v => `<div class="card"><b>${esc(v.title)}</b><video controls preload="metadata" playsinline style="width:100%;border-radius:10px;margin-top:6px" src="${esc(v.file)}"></video></div>`).join("");
+  h += list.length ? list.map(v => `<div class="card"><a href="${esc(v.url)}" target="_blank" rel="noopener"><b>${esc(v.title)}</b></a>${v.note ? `<div class="src">${esc(v.note)}</div>` : ""}<div class="src">${esc(v.sec)} · ${esc(v.source)}</div></div>`).join("")
+    : `<div class="note">No short-video links for this pointer yet (they come from reteach/links.md, ≤15 min each). ${sid ? 'The <a href="#/videos">Videos page</a> has the Topics 1-5 recap.' : ""}</div>`;
+  return h;
+}
+
+/* ---------- timed mock (A30 / B30 / C40, 3 h) ---------- */
+function mockPage() {
+  const M = D.mock, m = S.mock;
+  if (!m || !m.start) return `<h2>Timed mock: 3 hours, 100 marks</h2><div class="note">${esc(M.title)}. Original paper in the practice-paper style (Section A theory · Section B models + DbContext · Section C controller + views). It is <b>not</b> the Aphane practice paper and is written so it shares no 8-word runs with that paper. Closed book: no hints, no checks until you finish. After you attempt, use <b>Export for Carina</b>, then watch the practice-paper Carina videos linked at the bottom — do not open those videos first.</div>
+    <ul>${M.sections.map(s => `<li>${esc(s.title)}: ${s.items.length} questions</li>`).join("")}</ul><button id="mStart" class="big">Start the 3-hour timer</button>`;
+  let h = `<h2>Mock ${m.done ? "finished" : "in progress"} <span class="timer" id="mockTimer">${m.done ? "" : fmtLeft(m)}</span></h2>`;
+  for (const s of M.sections) {
+    h += `<h3>${esc(s.title)}</h3>`;
+    s.items.forEach((it, k) => {
+      const key = s.id + k, a = m.answers[key];
+      if (it.k === "q") {
+        const q = qById[it.id];
+        h += `<div class="mockitem"><b>${s.id}${k + 1}. ${esc(q.title)}</b> <span class="muted">[${it.marks}]</span>${q.stem}` + (q.kind === "mcq" ? q.choices.map((c, j) => `<label style="display:block"><input type="radio" name="${key}" value="${j}" ${a == j ? "checked" : ""} ${m.done ? "disabled" : ""}> ${"ABCDE"[j]}. ${c}</label>`).join("")
+          : `<textarea class="tx" data-key="${key}" ${m.done ? "readonly" : ""}>${esc(a || "")}</textarea>`);
+        if (m.done) h += `<details class="card"><summary>Model answer</summary>${q.kind === "mcq" ? `<p><b>${"ABCDE"[q.answer]}</b></p>` : ""}${q.answer_html}</details><p class="src">${esc(q.source)}</p>`;
+        h += markBox(key, it.marks, m) + "</div>";
+      } else {
+        const e = exById[it.id];
+        h += `<div class="mockitem"><b>${s.id}${k + 1}. ${esc(e.title)}</b> <span class="muted">[${it.marks}]</span>${e.task}<ul>${(e.tasks || []).map(([n, mk, d]) => `<li>TODO ${n} [${mk}]: ${esc(d)}</li>`).join("")}</ul>`;
+        e.files.forEach((f, j) => {
+          const fk = key + "_" + j, val = (a && a[j] != null) ? a[j] : f.skeleton;
+          h += `<p class="src"><b>${esc(f.name)}</b>${f.given ? " (given)" : ""}</p><textarea class="code" data-key="${key}" data-j="${j}" ${f.given || m.done ? "readonly" : ""} spellcheck="false">${esc(val)}</textarea>`;
+        });
+        if (m.done) h += e.files.filter(f => !f.given).map(annHTML).join("") + (e.markscheme ? `<div class="card"><b>Marks</b>${e.markscheme}</div>` : "");
+        h += markBox(key, it.marks, m) + "</div>";
+      }
+    });
+  }
+  const tot = Object.values(m.marks || {}).reduce((x, y) => x + (+y || 0), 0);
+  h += `<div class="row">${m.done ? `<b>Self-marked: ${tot} / 100</b>` : `<button id="mFinish" class="warn">Finish and show the memo</button>`}<button id="mExport">⬇ Export for Carina</button><button id="mReset" class="sec">Discard attempt</button></div>`;
+  return h;
+}
+function markBox(key, marks, m) { return m.done ? `<label class="row">Your mark: <input type="number" min="0" max="${marks}" step="0.5" data-mark="${key}" value="${(m.marks || {})[key] ?? ""}" style="width:80px"> / ${marks}</label>` : ""; }
+function mockWire() {
+  const M = D.mock;
+  if ($("#mStart")) { $("#mStart").onclick = () => { S.mock = { start: Date.now(), answers: {}, marks: {}, t: Date.now() }; save(); render(); }; return; }
+  const m = S.mock;
+  document.querySelectorAll("textarea[data-key]").forEach(ta => { fit(ta); ta.addEventListener("input", () => {
+    const k = ta.dataset.key; if (ta.dataset.j != null) { const e = exById[M.sections.find(s => k.startsWith(s.id)).items[+k.slice(1)].id]; m.answers[k] = m.answers[k] || e.files.map(f => f.skeleton); m.answers[k][+ta.dataset.j] = ta.value; } else m.answers[k] = ta.value;
+    m.t = Date.now(); fit(ta); saveSoon(); }); });
+  document.querySelectorAll("input[type=radio]").forEach(r => r.onchange = () => { m.answers[r.name] = +r.value; m.t = Date.now(); save(); });
+  document.querySelectorAll("input[data-mark]").forEach(i => i.onchange = () => { m.marks = m.marks || {}; m.marks[i.dataset.mark] = i.value; m.t = Date.now(); save(); render(); });
+  $("#mFinish") && ($("#mFinish").onclick = () => { if (confirm("Finish the mock and reveal the memo?")) { m.done = true; m.end = Date.now(); save(); render(); } });
+  $("#mReset").onclick = () => { if (confirm("Discard this attempt?")) { S.mock = null; save(); render(); } };
+  $("#mExport").onclick = () => {
+    const L = [`PRG742 practice mock export · started ${new Date(m.start).toLocaleString()}${m.end ? " · finished " + new Date(m.end).toLocaleString() : ""}`, `Time used: ${Math.round(((m.end || Date.now()) - m.start) / 60000)} min of ${M.mins}`, "Please mark against the memo (Carina) and list weak spots first.", ""];
+    for (const s of M.sections) { L.push("==== " + s.title + " ===="); s.items.forEach((it, k) => {
+      const key = s.id + k, a = m.answers[key];
+      if (it.k === "q") { const q = qById[it.id]; L.push(`--- ${s.id}${k + 1} [${it.marks}] ${q.title} (${q.source})`, "Q: " + stripHTML(q.stem), q.kind === "mcq" ? "Choices: " + q.choices.map((c, j) => "ABCDE"[j] + ". " + stripHTML(c)).join(" | ") : "", "ANSWER: " + (q.kind === "mcq" ? (a != null ? "ABCDE"[a] : "(blank)") : (a || "(blank)")), ""); }
+      else { const e = exById[it.id]; L.push(`--- ${s.id}${k + 1} [${it.marks}] ${e.title} (${e.source})`, ...(e.tasks || []).map(([n, mk, d]) => `TODO ${n} [${mk}]: ${d}`));
+        e.files.forEach((f, j) => { if (!f.given) L.push(`// ===== ${f.name} =====`, (a && a[j] != null) ? a[j] : "(unchanged skeleton)\n" + f.skeleton); }); L.push(""); }
+      if (m.marks && m.marks[key] != null) L.push(`Self-mark: ${m.marks[key]} / ${it.marks}`, "");
+    }); }
+    download(`PRG742_lab_mock_attempt_${stamp()}.txt`, L.join("\n"));
+  };
+}
+
+/* ---------- settings: themes, sync, progress export ---------- */
+function settingsPage() {
+  const cur = localStorage.getItem(KEY + ".theme") || "light";
+  const done = D.ex.filter(e => exDone(e.id)).length;
+  return `<h2>Themes, sync, export</h2><div class="card"><h3>Theme</h3><div class="themegrid">${THEMES.map(([k, n]) => `<button class="${k === cur ? "on" : ""}" data-t="${k}">${n}</button>`).join("")}</div></div>
+  <div class="card"><h3>Phone ↔ laptop sync (file-based)</h3><p class="muted">Download the sync file on one device, send it to the other (WhatsApp / email / Drive), then Load it there. Newer answers win.</p>
+  <div class="row"><button id="sDown">⬇ Download sync file</button><label class="btn sec">⬆ Load sync file<input type="file" id="sLoad" accept=".json,application/json" style="display:none"></label>${navigator.share ? '<button id="sShare" class="sec">Share sync file</button>' : ""}</div><div id="sMsg"></div></div>
+  <div class="card"><h3>Progress</h3><p>${done}/${D.ex.length} TODO sets done · ${Object.keys(S.quiz).length}/${D.quiz.length} quiz questions tried · ⭐ ${S.xp || 0}</p>
+  <div class="row"><button id="pExport" class="sec">⬇ Export progress summary (for Carina)</button><button id="pWipe" class="warn">Reset all progress</button></div></div>`;
+}
+function settingsWire() {
+  document.querySelectorAll(".themegrid button").forEach(b => b.onclick = () => { setTheme(b.dataset.t); render(); });
+  const syncText = () => JSON.stringify({ app: KEY, exported: new Date().toISOString(), state: S });
+  $("#sDown").onclick = () => download(`prg742lab_sync_${stamp()}.json`, syncText(), "application/json");
+  $("#sShare") && ($("#sShare").onclick = async () => { try { const f = new File([syncText()], `prg742lab_sync_${stamp()}.json`, { type: "application/json" }); await navigator.share({ files: [f], title: "PRG742 lab sync" }); } catch (e) { $("#sMsg").innerHTML = `<div class="fb info">Share not available: use Download.</div>`; } });
+  $("#sLoad").onchange = ev => { const f = ev.target.files[0]; if (!f) return; f.text().then(t => { try { const j = JSON.parse(t); if (j.app && j.app !== KEY) throw new Error("not a PRG742 lab sync file"); S = merge(S, j.state); save(); $("#sMsg").innerHTML = `<div class="fb ok">Loaded. Progress merged.</div>`; nav(); } catch (e) { $("#sMsg").innerHTML = `<div class="fb no">Could not load: ${esc(e.message)}</div>`; } }); };
+  $("#pExport").onclick = () => {
+    const L = ["PRG742 lab progress · " + new Date().toLocaleString(), ""];
+    for (const x of D.secs) { L.push("== " + x.title); for (const e of D.ex.filter(e => e.sec === x.id)) { const r = S.ex[e.id] || {}; L.push(`${r.done ? "[done]" : r.checks ? "[tried]" : "[ -- ]"} ${e.level} · ${e.title} · checks ${r.checks || 0} · hints ${r.hints || 0}${r.peeked ? " · PEEKED" : ""}`); }
+      const qq = D.quiz.filter(q => q.sec === x.id), miss = qq.filter(q => S.quiz[q.id] && !S.quiz[q.id].ok); L.push(`quiz: ${qq.filter(q => S.quiz[q.id]).length}/${qq.length} tried, missed: ${miss.map(q => q.title).join("; ") || "none"}`, ""); }
+    download(`PRG742_lab_progress_${stamp()}.txt`, L.join("\n"));
+  };
+  $("#pWipe").onclick = () => { if (confirm("Erase ALL lab progress on this device?")) { S = { v: 1, xp: 0, streak: 0, ex: {}, quiz: {}, cards: {}, vw: {}, fill: {}, reels: {}, mock: null, t: Date.now() }; save(); render(); } };
+}
+
+/* ===== PRG742 lab plugin: instant feedback, Flow mode, pointer map, reels, Carina videos, cheatsheet ===== */
+const ptrName = id => (secById[id] || {}).short || id;
+const halfFloor = x => Math.floor(x * 2 + 1e-9) / 2;
+const fmtM = x => (Math.round(x * 2) / 2).toString();
+const fmtT = s => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+function flowTick() { const d = (D.flow || []).filter(s => exDone(s.id)).length; return `${d}/${(D.flow || []).length}`; }
+
+/* ---------- marking style: QUESTION / YOUR ANSWER / FEEDBACK / MODEL ANSWER ---------- */
+const WHY = [
+  [/\[Required\]|Required\]/i, "without [Required] the property can be empty and the memo usually awards a mark for this attribute"],
+  [/StringLength|MaxLength/i, "length attributes become both a form check and a column length in EF Core"],
+  [/\[Range|Range\(/i, "Range is the inclusive numeric rule the paper often asks you to write on Age or Price"],
+  [/DbSet|DbContext/i, "the DbSet is how EF Core exposes the table; without it the context cannot query or save that entity"],
+  [/Add-Migration|Update-Database|migrations add|database update/i, "migrations version-control the schema: create the snapshot, then apply it"],
+  [/HasOne|HasMany|WithMany|WithOne|HasKey/i, "Fluent API is how you finish a relationship or a composite key that annotations cannot express"],
+  [/DeleteBehavior|OnDelete/i, "delete behaviour decides what happens to children when the parent row is deleted"],
+  [/ToListAsync|FirstOrDefaultAsync|SaveChangesAsync|async /i, "the exam wants the async form of these EF calls, with an await"],
+  [/ModelState/i, "if ModelState is invalid you must return the view with the model so the form can show the errors"],
+  [/RedirectToAction/i, "PRG: after a successful POST, redirect so a refresh does not resubmit the form"],
+  [/ViewBag|SelectList|TempData/i, "ViewBag/SelectList fill a dropdown; TempData survives the redirect for a one-time message"],
+  [/Bind\(|\[Bind/i, "[Bind] lists the properties the binder may set, which reduces over-posting"],
+  [/asp-for|asp-action|asp-controller|ValidationMessage|ValidationSummary/i, "tag helpers wire the form to the model and surface validation messages"],
+  [/HttpGet|HttpPost|HttpPut|HttpDelete|ApiController|Route\(/i, "routing attributes tell the pipeline which verb and URL reach this action"],
+  [/Authorize|Roles/i, "[Authorize] (and Roles) is how the pipeline enforces who may hit the action"],
+  [/NotFound|Ok\(|IActionResult/i, "API actions return IActionResult so you can send 200 or 404 clearly"],
+];
+const whyOf = label => (WHY.find(([rx]) => rx.test(label)) || [0, "the memo awards a mark for this exact piece"])[1];
+const stripComments = (t, lang) => normCode(t, lang, false);
+function userBlock(code, n) {
+  const lines = String(code || "").split("\n"), re = /^\s*(\/\/|<!--|--) TODO (\d+)/;
+  const s = lines.findIndex(l => { const m = l.match(re); return m && +m[2] === n; });
+  if (s < 0) return lines.join("\n");
+  let t = lines.length; for (let i = s + 1; i < lines.length; i++) if (re.test(lines[i])) { t = i; break; }
+  return lines.slice(s + 1, t).join("\n").replace(/\s+$/, "");
+}
+function modelTable(f, lang) {
+  const cm = lang === "xml" ? ["<!-- ", " -->"] : ["// ", ""];
+  return `<div class="codebox"><div class="annwrap" style="border:0"><table class="ann">${(f.ann || []).map(([l, n]) => `<tr><td class="c">${esc(l) || " "}</td><td class="n">${n ? esc(cm[0] + n + cm[1]) : ""}</td></tr>`).join("")}</table></div></div>`;
+}
+function feedbackAll(e, r, res) {
+  const lang = e.files.find(f => !f.given).lang, fi = e.files.findIndex(f => !f.given);
+  let html = "", got = 0, tot = 0, all = true; r.marks = r.marks || {};
+  for (const n of Object.keys(res).sort((a, b) => a - b)) {
+    const arr = res[n], fb = (e.fb || {})[n] || { m: 1, q: "", alt: [], ann: [] }, m = fb.m || 1;
+    const okN = arr.filter(x => x.ok).length, frac = okN / arr.length;
+    const g = frac === 1 ? m : Math.max(0, Math.min(m - 0.5, halfFloor(m * frac)));
+    got += g; tot += m; if (frac < 1) all = false; r.marks[n] = g;
+    const user = userBlock(r.codes[fi], +n), typed = stripComments(user, lang) !== stripComments(userBlock(e.files[fi].skeleton, +n), lang), kind = frac === 1 ? "full" : okN > 0 ? "part" : "none";
+    const shown = user.split("\n").slice(0, 14).join("\n") + (user.split("\n").length > 14 ? "\n…" : "");
+    const right = arr.filter(x => x.ok).map(x => esc(x.label)), miss = arr.filter(x => !x.ok);
+    let fbh = "", model = "";
+    if (kind === "full") {
+      fbh = `<b>Correct ✔ ${fmtM(g)}/${fmtM(m)}.</b> Every key element the memo looks for is there.<div class="alt"><b>another way of saying it is…</b> ${(fb.alt || []).map(a => esc(a).replace(/`([^`]+)`/g, "<code>$1</code>")).join("<br>")}</div>`;
+      model = `<details><summary>Show the model answer anyway</summary>${modelTable({ ann: fb.ann }, lang)}</details>`;
+    } else if (!typed) {
+      fbh = `<b>${fmtM(g)}/${fmtM(m)}.</b> You haven't typed anything for this TODO yet. Have a go first (a 💡 Hint is available): the model answer unlocks once you've tried.`;
+    } else if (kind === "part") {
+      fbh = `<b>Partly there: ${fmtM(g)}/${fmtM(m)}.</b>${g === 0 ? " (Close, but each mark needs the whole piece.)" : ""}<br><b>Right:</b> ${right.map(x => "✓ " + x).join(" · ")}<br><b>Missing:</b> ${miss.map(x => "✗ " + esc(x.label)).join(" · ")}<ul class="why">${miss.slice(0, 5).map(x => `<li><b>${esc(x.label)}</b>: ${esc(whyOf(x.label))}.</li>`).join("")}</ul>`;
+      model = `<details open><summary>Model answer</summary>${modelTable({ ann: fb.ann }, lang)}</details>`;
+    } else {
+      fbh = `<b>${fmtM(g)}/${fmtM(m)}.</b> Nothing you typed matches what this TODO needs yet.<br><b>The gap:</b> the memo looks for ${miss.slice(0, 5).map(x => "<code>" + esc(x.label) + "</code>").join(", ")}.<br><b>Key idea:</b> ${esc(fb.q)}`;
+      model = `<details open><summary>Model answer</summary>${modelTable({ ann: fb.ann }, lang)}</details>`;
+    }
+    html += `<div class="fbk ${kind}"><div class="fbh">TODO ${n} · <b>${fmtM(g)}/${fmtM(m)}</b> ${kind === "full" ? "✅" : kind === "part" ? "🟡" : "🔴"}</div>
+      <div class="fbr"><span>QUESTION</span><div>${esc(fb.q)}</div></div>
+      <div class="fbr"><span>YOUR ANSWER</span><pre>${esc(shown) || "(empty)"}</pre></div>
+      <div class="fbr"><span>FEEDBACK</span><div>${fbh}</div></div>
+      ${model ? `<div class="fbr"><span>${kind === "full" ? "MODEL ANSWER" : "MODEL ANSWER"}</span><div>${model}</div></div>` : ""}</div>`;
+  }
+  html = `<h3>Instant feedback · <span class="tot">${fmtM(got)}/${fmtM(tot)}</span></h3>` + html +
+    (all ? `<div class="fb ok">All key elements found (${fmtM(got)}/${fmtM(tot)}). ${cur && cur.flow ? "Now interpret it below, then move on." : "Open the model answer and self-mark honestly."}</div>` : `<div class="fb info">${fmtM(got)}/${fmtM(tot)} so far. Fix the missing pieces and press Check again.</div>`);
+  return { html, got, tot, all };
+}
+
+/* ---------- Flow step: interpret it ---------- */
+const STOP = new Set("about after again also because before being between could does doing each from have into just more most only other over same should some that their them then there these they this those through under very what when where which while will with would your".split(" "));
+const kw = s => [...new Set((s.toLowerCase().match(/[a-z0-9_]{4,}/g) || []).filter(w => !STOP.has(w)).map(w => w.slice(0, 6)))];
+const ideasOf = t => String(t).split(/(?<=[.!?])\s+(?=[A-Z0-9`'(])/).map(x => x.trim()).filter(x => x.length > 3).slice(0, 6);
+function interpWire() {
+  const { e, r } = cur, box = $("#interp"); if (!box) return;
+  const ideas = ideasOf(e.im);
+  const draw = () => {
+    if (!(r.checks || r.revealed)) { box.innerHTML = `<div class="card muted">🔒 <b>Interpret it</b> unlocks after your first ✔ Check.</div>`; return; }
+    const imd = r.imark || null;
+    const keep = $("#itext") ? $("#itext").value : (r.itext || "");
+    let h = `<div class="card"><h3>Interpret it</h3><p>${esc(e.ip)}</p>
+      <textarea id="itext" class="code" style="min-height:90px" placeholder="Type what appears on screen / what happens / why, in your own words">${esc(keep)}</textarea>
+      <div class="row"><button id="iMark">Mark my interpretation</button></div><div id="iout"></div></div>`;
+    box.innerHTML = h;
+    const out = () => {
+      const txt = $("#itext").value, words = new Set(kw(txt)); let hit = ideas.map((idea, k) => { const ks = kw(idea), n = ks.filter(w => words.has(w)).length; return ks.length ? n / ks.length >= 0.5 : false; });
+      if (r.imanual) hit = hit.map((x, k) => (k in r.imanual) ? r.imanual[k] : x);
+      const okN = hit.filter(Boolean).length, frac = ideas.length ? okN / ideas.length : 0, M = 2;
+      const g = frac === 1 ? M : Math.max(0, Math.min(M - 0.5, halfFloor(M * frac))), kind = frac === 1 ? "full" : okN ? "part" : "none";
+      r.imark = g; r.itext = txt; if (kind === "full" && !r.ixp) { r.ixp = 1; addXP(10); } save();
+      const miss = ideas.map((x, k) => [x, k]).filter(([x, k]) => !hit[k]);
+      const whyI = k => k === 0 ? "this is the visible result: the first mark is for what the user actually sees" : k === ideas.length - 1 ? "this is the 'why': the memo gives a separate mark for the reason, not only the result" : "this step links the result to its cause: without it your explanation has a gap";
+      let fbh;
+      if (kind === "full") fbh = `<b>Correct ✔ ${fmtM(g)}/${M}.</b> You covered every idea.<div class="alt"><b>another way of saying it is…</b> ${esc(ideas.slice().reverse().join(" "))}</div>`;
+      else if (!txt.trim()) fbh = `<b>0/${M}.</b> Type your interpretation first: the model answer unlocks once you've tried.`;
+      else if (kind === "part") fbh = `<b>Partly there: ${fmtM(g)}/${M}.</b><br><b>Right:</b> ${ideas.map((x, k) => hit[k] ? "✓ " + esc(x.slice(0, 70)) + "…" : "").filter(Boolean).join(" · ")}<br><b>Missing:</b><ul class="why">${miss.map(([x, k]) => `<li>${esc(x.slice(0, 90))}…: ${whyI(k)}.</li>`).join("")}</ul>`;
+      else fbh = `<b>${fmtM(g)}/${M}.</b> Your answer doesn't hit the key ideas yet.<br><b>The gap:</b> the question wants the on-screen result and the reason behind it.<br><b>Key idea:</b> ${esc(ideas[0])}`;
+      const show = kind !== "full" && txt.trim();
+      $("#iout").innerHTML = `<div class="fbk ${kind}"><div class="fbh">Interpretation · <b>${fmtM(g)}/${M}</b></div>
+        <div class="fbr"><span>QUESTION</span><div>${esc(e.ip)}</div></div><div class="fbr"><span>YOUR ANSWER</span><pre>${esc(txt) || "(empty)"}</pre></div>
+        <div class="fbr"><span>FEEDBACK</span><div>${fbh}</div></div>
+        ${txt.trim() ? `<div class="fbr"><span>MODEL ANSWER</span><div><details ${show ? "open" : ""}><summary>${kind === "full" ? "Show the model answer anyway" : "Model answer"}</summary><p>${esc(e.im)}</p></details></div></div>` : ""}
+        ${txt.trim() ? `<div class="fbr"><span>SELF-CHECK</span><div class="small">Did the marker miss something you did say? Tick it:${ideas.map((x, k) => `<label style="display:block"><input type="checkbox" data-k="${k}" ${hit[k] ? "checked" : ""}> ${esc(x.slice(0, 100))}${x.length > 100 ? "…" : ""}</label>`).join("")}</div></div>` : ""}</div>`;
+      document.querySelectorAll("#iout input[data-k]").forEach(cb => cb.onchange = () => { r.imanual = r.imanual || {}; r.imanual[cb.dataset.k] = cb.checked; out(); });
+      const done = r.lastAll && g >= 1.5; if (done && !r.done) { r.done = true; S.streak = (S.streak || 0) + 1; addXP(25); nav(); }
+    };
+    $("#iMark").onclick = out; if (r.itext) out();
+  };
+  draw(); $("#bCheck").addEventListener("click", draw);
+  const bs = $("#bShow"); bs && bs.addEventListener("click", () => setTimeout(draw, 50));
+}
+
+/* ---------- Flow index ---------- */
+ROUTES.flow = () => {
+  const F = D.flow, done = F.filter(s => exDone(s.id)).length, first = F.find(s => !exDone(s.id)) || F[0];
+  const num = s => (s.n != null ? s.n : (F.indexOf(s) + 1));
+  let h = `<h2>🌊 Flow mode</h2><div class="note">Walk the eight exam pointers <b>in order</b> (P1–P8). Each step: read the requirements, write the C# from a minimal stub, press ✔ Check (regex marks), reveal and self-mark, then interpret what the code does and why. Study-guide callouts and the source tag sit on every step. Chapter 1 and Chapter 5 are module extras — they stay off this path on purpose.</div>
+  <div class="prog"><i style="width:${F.length ? Math.round(100 * done / F.length) : 0}%"></i></div><p>${done}/${F.length} steps done · <a class="btn" href="#/f/${first && first.id}">${done ? "Resume" : "Start"} at step ${first ? num(first) : ""}</a></p>`;
+  const groups = (D.groups && D.groups.length) ? D.groups : [...new Set(F.map(s => s.group || s.sec))];
+  for (const g of groups) {
+    const list = F.filter(s => (s.group || s.sec) === g); if (!list.length) continue;
+    h += `<h3>${esc(g)} <small class="muted">· ${list.length} step${list.length > 1 ? "s" : ""}</small></h3>` + list.map(s => { const r = S.ex[s.id] || {};
+      return `<a class="card" style="display:block;text-decoration:none;color:inherit" href="#/f/${s.id}"><b>${r.done ? "✅" : r.checks ? "🟡" : "▫️"} ${num(s)}. ${esc(s.title)}</b> <span class="lvl medium">${esc(s.sec)}</span> · ${s.marks} marks${r.lastMarks ? ` · last check ${esc(r.lastMarks)}` : ""}<div class="src">${esc((s.source || "").slice(0, 150))}</div></a>`; }).join("");
+  }
+  return [h, null];
+};
+
+/* ---------- lesson videos, reels ---------- */
+const vbase = f => f.split("/").pop();
+const liteSrc = v => "videos_lite/" + vbase(v.file) + ".b64";
+const liteVtt = v => v.vtt ? "videos_lite/" + vbase(v.vtt) : "";
+function lessonVideosHTML(sid) {
+  let h = "";
+  D.local_videos.forEach((v, idx) => {
+    const chs = (v.chapters || []).filter(c => !sid || c.ptr === sid);
+    if (sid && !chs.length && !(v.ptrs || []).includes(sid)) return;
+    h += `<div class="card vcard" data-vi="${idx}"><label style="float:right;font-size:13px"><input type="checkbox" data-vw="${esc(v.file)}" ${(S.vw || {})[v.file] ? "checked" : ""}> Watched</label><b>${esc(v.title)}</b>
+      <video controls preload="none" playsinline style="width:100%;border-radius:10px;margin-top:6px;background:#000" src="${esc(v.file)}">${v.vtt ? `<track kind="subtitles" src="${esc(v.vtt)}" srclang="en" label="English" default>` : ""}</video>
+      <div class="vmiss note" style="display:none">The full-quality video isn't in the hosted copy (the host cannot take big files). <button class="btn sm vlite">▶ Play the hosted lite copy (small, 854p)</button> or open the full-quality Carina video in the <a href="${esc((D.study_links||{}).onedrive_videos || (D.study_links||{}).onedrive || '#/study')}" target="_blank" rel="noopener">OneDrive Carina videos folder</a>.<span class="vstat src"></span></div>
+      ${(v.watch || v.onedrive) ? `<p class="src">Full quality: <a href="${esc(v.watch || v.onedrive)}" target="_blank" rel="noopener">Open this Carina video in OneDrive</a></p>` : ""}${chs.length ? `<div class="chap"><b>Chapters${sid ? " for " + esc(ptrName(sid)) : ""}:</b> ${chs.map(c => `<button class="sec sm" data-vt="${c.t}" data-vi="${idx}">${fmtT(c.t)} ${esc(c.label)}</button>`).join(" ")}</div>` : ""}</div>`;
+  });
+  return h || `<div class="note">No lesson video for this pointer yet.</div>`;
+}
+const _liteBusy = new WeakMap();
+function loadLite(card) {
+  const v = card.querySelector("video"), vd = D.local_videos[+card.dataset.vi], st = card.querySelector(".vstat");
+  if (v.dataset.lite === "1") return Promise.resolve();
+  if (_liteBusy.has(card)) return _liteBusy.get(card);
+  if (st) st.textContent = " Loading…";
+  const getB64 = async () => {
+    let r = await fetch(liteSrc(vd)); if (r.ok) return r.text();
+    let out = "", i = 0;
+    for (;;) { r = await fetch(liteSrc(vd) + "." + String(i).padStart(3, "0")); if (!r.ok) break; out += await r.text(); i++; if (st) st.textContent = " Loading part " + i + "…"; }
+    if (!i) throw new Error("HTTP " + r.status); return out;
+  };
+  const pr = getB64().then(async b64 => {
+    const bin = atob(b64.trim()), u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+    v.src = URL.createObjectURL(new Blob([u], { type: "video/mp4" })); v.dataset.lite = "1";
+    v.querySelectorAll("track").forEach(t => t.remove());
+    if (vd.vtt) { try { const tr = await fetch(liteVtt(vd)); if (tr.ok) { const tk = document.createElement("track"); tk.kind = "subtitles"; tk.srclang = "en"; tk.label = "English"; tk.default = true; tk.src = URL.createObjectURL(new Blob([await tr.text()], { type: "text/vtt" })); v.appendChild(tk); } } catch (e) {} }
+    await new Promise(res => { v.addEventListener("loadedmetadata", res, { once: true }); v.load(); });
+    if (st) st.textContent = " Lite copy loaded.";
+  }).catch(e => { if (st) st.textContent = " Lite copy not available here (" + e.message + "). Use the OneDrive folder for the full video."; _liteBusy.delete(card); throw e; });
+  _liteBusy.set(card, pr); return pr;
+}
+function vidWire() {
+  const web = /^https?:/.test(location.protocol);
+  document.querySelectorAll(".vcard").forEach(card => {
+    const v = card.querySelector("video"), m = card.querySelector(".vmiss");
+    const show = () => { if (v.dataset.lite !== "1" && m) m.style.display = ""; };
+    v.addEventListener("error", show, true);
+    const btn = card.querySelector(".vlite"); if (btn) btn.onclick = () => loadLite(card).then(() => v.play().catch(() => {})).catch(() => {});
+    if (web) fetch(v.getAttribute("src"), { method: "HEAD" }).then(r => { if (!r.ok) show(); }).catch(show);
+  });
+  document.querySelectorAll("[data-vw]").forEach(c => c.onchange = () => { S.vw = S.vw || {}; if (c.checked) S.vw[c.dataset.vw] = Date.now(); else delete S.vw[c.dataset.vw]; save(); const n = document.getElementById("vwcount"); if (n) n.textContent = Object.keys(S.vw).filter(k => D.local_videos.some(v => v.file === k)).length; });
+  document.querySelectorAll("[data-vt]").forEach(b => b.onclick = () => { const card = b.closest(".vcard") || document.querySelector('.vcard[data-vi="' + b.dataset.vi + '"]'); if (!card) return; const v = card.querySelector("video");
+    if (b.dataset.ext) card.scrollIntoView({ block: "center" });
+    const seek = () => { v.currentTime = +b.dataset.vt; v.play().catch(() => {}); };
+    const go = () => { if (v.readyState < 1) { v.addEventListener("loadedmetadata", seek, { once: true }); v.load(); } else seek(); };
+    const m = card.querySelector(".vmiss");
+    if (m && m.style.display !== "none" && v.dataset.lite !== "1") loadLite(card).then(seek).catch(() => {}); else go(); });
+}
+const today = () => new Date().toISOString().slice(0, 10);
+function reelCard(v) {
+  return `<article class="reel" data-id="${esc(v.id)}"><div class="rthumb" data-id="${esc(v.id)}"><img loading="lazy" alt="" src="https://img.youtube.com/vi/${esc(v.id)}/mqdefault.jpg" onerror="this.style.display='none'"><button class="play" aria-label="Play">▶</button></div>
+    <div class="rmeta"><b>${esc(v.title)}</b><div class="src">${esc(v.chan)} · ${esc(v.len)}${(v.ptrs||[]).length ? " · " + v.ptrs.map(ptrName).join(", ") : ""}</div><div class="src">${esc(v.note)}</div>
+    <div class="row"><a class="btn sec sm" href="${esc(v.url)}" target="_blank" rel="noopener">Open on YouTube ↗</a></div></div></article>`;
+}
+function reelsHTML(sid) {
+  const list = D.reels.filter(v => !sid || (v.ptrs||[]).includes(sid));
+  if (!list.length) return `<div class="note">No verified reel for this pointer.</div>`;
+  return `<div class="reelnote">Distraction-locked: plays inline (no suggestions), a nudge after 8 a day. Short and ≤ 10 minutes each. Watch 2-3, then do a TODO.</div><div class="feed ${sid ? "small" : ""}">${list.map(reelCard).join("")}</div><div class="nudge" style="display:none"></div>`;
+}
+function reelWire() {
+  const nudge = () => { const n = (S.reels || {})[today()] || 0; document.querySelectorAll(".nudge").forEach(x => { if (n >= 8) { x.style.display = ""; x.innerHTML = `⛔ ${n} reels today. That's enough scrolling: <a class="btn" href="#/flow">go do the next Flow step</a>`; } }); document.querySelectorAll(".rcount").forEach(x => x.textContent = n); };
+  nudge();
+  document.querySelectorAll(".rthumb").forEach(t => t.onclick = () => {
+    const n = (S.reels || {})[today()] || 0;
+    if (n >= 8 && !t.dataset.ok) { if (confirm("You've watched 8 reels today. OK = go and do a TODO instead, Cancel = watch anyway.")) { location.hash = "#/flow"; return; } t.dataset.ok = 1; }
+    S.reels = S.reels || {}; S.reels[today()] = n + 1; save(); nudge();
+    t.innerHTML = `<iframe src="https://www.youtube-nocookie.com/embed/${encodeURIComponent(t.dataset.id)}?rel=0&modestbranding=1&playsinline=1&autoplay=1" title="reel" allow="autoplay; encrypted-media; picture-in-picture" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe>`;
+  });
+}
+ROUTES.reels = p => {
+  const sid = p[1] || "";
+  const chips = ["", ...D.secs.map(s => s.id)].map(id => `<a class="btn sm ${id === sid ? "" : "sec"}" href="#/reels${id ? "/" + id : ""}">${id ? esc(ptrName(id)) : "All"}</a>`).join(" ");
+  return [`<h2>📱 Reels feed</h2><div class="row">${chips}</div><p class="muted">Watched today: <b class="rcount">0</b>/8 · only links verified to exist (YouTube). No TikTok / Instagram / Facebook clip could be verified, so none are listed.</p>${reelsHTML(sid || null)}
+    ${(D.docs&&D.docs.length) ? `<h3>Further reading</h3><ul>${D.docs.map(d => `<li><a href="${esc(d.url)}" target="_blank" rel="noopener">${esc(d.title)}</a></li>`).join("")}</ul>` : ""}`, reelWire];
+};
+
+/* ---------- study tools: NotebookLM + Vaia per pointer ---------- */
+function studyCard(sid) {
+  const st = (D.study || {})[sid], L = D.study_links; if (!st) return "";
+  const myv = D.local_videos.filter(v => (v.ptrs || []).includes(sid) && (v.chapters||[]).length).map(v => v.title);
+  const li = a => `<ul>${a.map(t => `<li>${esc(t)}</li>`).join("")}</ul>`;
+  const cp = (k, t) => `<details><summary>${esc(t)}</summary><div class="note" style="white-space:pre-wrap;user-select:all">${esc(st.prompts[k])}</div><button class="btn sm sec" data-copy="${esc(st.prompts[k])}">Copy prompt</button></details>`;
+  return `<div class="card studycard"><b>📓 NotebookLM + 🎓 Vaia for ${esc(sid)}</b>
+    <div class="links studylinks" style="margin:8px 0"><a class="btn sm" href="${esc(L.vaia_url)}" target="_blank" rel="noopener" data-study="vaia">🎓 Open Vaia study set</a> <a class="btn sm sec" href="${esc(L.nb_url)}" target="_blank" rel="noopener" data-study="nb">📓 Open NotebookLM notebook</a></div>
+    <div class="grid2"><div><b>🎓 Vaia: filter by tag</b><div class="note" style="margin:6px 0">Tag <b>${esc(st.tag)}</b> <span class="src">(full tag: ${esc(st.full)})</span><br>About ${st.cards} cards already carry this tag in Vaia (from the tag plan). Alternative filter: <b>${esc(st.topic)}</b> (also catches the sample/old-test cards).</div><div class="src">Cards to expect:</div>${li(st.eg)}</div>
+    <div><b>📓 NotebookLM: sources to tick in the notebook</b>${li(st.decks.concat(st.pack))}<div class="src">Also: your own videos${myv.length ? " (" + esc(myv.join("; ")) + ")" : ""}, and the <b>Recap (1-5)</b> video already in the notebook.</div></div></div>
+    <b>Ask NotebookLM (copy, then paste into its chat or Studio)</b>${cp("quiz", "Quiz prompt")}${cp("overview", "Video Overview prompt")}
+    <div class="src" style="margin-top:6px">${esc(L.nb_note)}</div></div>`;
+}
+ROUTES.study = () => [`<h2>📓🎓 Study tools: NotebookLM + Vaia</h2><div class="note">Per exam pointer: which Vaia tag to filter, which NotebookLM sources to tick, and prompts for a quiz, a video overview and flashcards. <a href="${esc(D.study_links.nb_url)}" target="_blank" rel="noopener">${esc(D.study_links.nb_label)}</a> · <a href="${esc(D.study_links.vaia_url)}" target="_blank" rel="noopener">${esc(D.study_links.vaia_label)}</a></div><div class="note warn"><b>Check the Vaia set.</b> ${esc(D.study_links.vaia_note)}</div>${D.secs.filter(s => D.study[s.id]).map(s => `<h3>${esc(s.title)}</h3>${studyCard(s.id)}`).join("")}`, null];
+/* ---------- contextual study buttons (PRG742 style) ---------- */
+function studyBtns(sid) {
+  const st = (D.study || {})[sid], L = D.study_links; if (!st) return "";
+  return `<div class="links studylinks" style="margin:6px 0 4px"><a class="btn sm" href="${esc(L.vaia_url)}" target="_blank" rel="noopener" data-study="vaia">🎓 Review cards on Vaia</a> <a class="btn sm sec" href="${esc(L.nb_url)}" target="_blank" rel="noopener" data-study="nb">📓 Quiz on NotebookLM</a></div><div class="muted" style="font-size:13px;margin:0 0 8px">Vaia: filter tag <b>${esc(st.tag)}</b> · NotebookLM: “${esc(L.nb_label)}”. The cards already exist there; this lab does not duplicate them.</div>`;
+}
+ROUTES.cards = p => { const o = ROUTES.study(p); o[0] = `<div class="note">This lab holds no keycards of its own: they already exist in Vaia (filter by the tag below) and in your NotebookLM notebook.</div>` + o[0]; return o; };
+ROUTES.videos = () => {
+  const n = D.local_videos.length, ticked = Object.keys(S.vw || {}).filter(k => D.local_videos.some(v => v.file === k)).length;
+  const chips = [["vp-mine", "My videos"], ...D.secs.map(s => ["vp-" + s.id, s.short.startsWith(s.id) ? s.short : s.id + " " + s.short])].map(([id, t]) => `<a class="btn sm sec" href="#${location.hash.split("?")[0]}" data-scroll="${id}">${esc(t)}</a>`).join(" ");
+  const secs = D.secs.map(s => {
+    const jumps = D.local_videos.map((v, idx) => (v.chapters || []).filter(c => c.ptr === s.id).map(c => `<button class="sec sm" data-ext="1" data-vt="${c.t}" data-vi="${idx}">${esc(v.title.split(":")[0])} · ${fmtT(c.t)} ${esc(c.label)}</button>`).join(" ")).join(" ");
+    const whole = D.local_videos.map((v, idx) => (!(v.chapters || []).some(c => c.ptr === s.id) && (v.ptrs || []).includes(s.id)) ? `<button class="sec sm" data-ext="1" data-vt="0" data-vi="${idx}">${esc(v.title)}</button>` : "").join(" ");
+    return `<h3 id="vp-${s.id}">${PEMO[s.id] || ""} ${esc(s.title)}</h3><div class="card">${jumps.trim() || whole.trim() ? `<b>Jump to my video chapters:</b><div class="chap">${jumps} ${whole}</div>` : `<span class="muted">No video of mine covers this pointer yet.</span>`}${reelsHTML(s.id) ? `<details style="margin-top:8px"><summary><b>Reels for ${esc(s.id)}</b></summary>${reelsHTML(s.id)}</details>` : ""}<div style="margin-top:8px"><a class="btn sm sec" href="#/pointer/${s.id}">Full map</a> <a class="btn sm sec" href="${esc(D.study_links.vaia_url)}" target="_blank" rel="noopener">🎓 Vaia: ${esc((D.study[s.id] || {}).tag || "")}</a> <a class="btn sm sec" href="${esc(D.study_links.nb_url)}" target="_blank" rel="noopener">📓 NotebookLM</a></div></div>`; }).join("");
+  return [`<h2>🎬 Videos</h2><div class="note">Your own videos (scope reteach, lessons, recap) organised by the exam pointers, each with subtitles and chapter buttons. Short YouTube reels are on the <a href="#/reels">Reels feed</a> and per pointer below.</div>
+  <div class="note warn">Tick <b>Watched</b> when you finish a video. The tick is saved on this device. Ticked <b id="vwcount">${ticked}</b> of ${n}.</div>
+  <div class="row" style="flex-wrap:wrap;margin:8px 0">${chips}</div>
+  <h3 id="vp-mine">💛 My videos</h3>${lessonVideosHTML(null)}${secs}`, () => { vidWire(); reelWire(); document.querySelectorAll("[data-scroll]").forEach(a => a.onclick = e => { e.preventDefault(); const t = document.getElementById(a.dataset.scroll); if (t) t.scrollIntoView({ behavior: "smooth", block: "start" }); }); }];
+};
+/* ---------- pointer map ---------- */
+function pointerSection(sid) {
+  const x = secById[sid], m = D.pmap[sid] || { sg: [], slides: [], papers: [] };
+  const steps = D.flow.filter(s => s.sec === sid), ex = D.ex.filter(e => e.sec === sid), fills = (D.fills||[]).filter(f => f.sec === sid), reels = D.reels.filter(v => (v.ptrs||[]).includes(sid));
+  const li = a => a.length ? `<ul>${a.map(t => `<li>${esc(t)}</li>`).join("")}</ul>` : "<p class='muted'>none</p>";
+  return `<section class="pmap" id="map-${sid}"><h3>${esc(x.title)}</h3><p class="muted">${esc(x.pointer)}</p>
+  <div class="grid2"><div class="card"><b>Study guide pages</b>${li(m.sg)}</div><div class="card"><b>Lecturer slides</b>${li(m.slides)}</div></div>
+  <div class="card"><b>CA / past-paper questions</b>${li(m.papers)}<b>Flow steps (${steps.length})</b>${steps.length ? `<ul>${steps.map(s => `<li><a href="#/f/${s.id}">${esc(s.group)} · ${esc(s.title)}</a> (${s.marks} marks)</li>`).join("")}</ul>` : "<p class='muted'>none for this pointer (practice sets below)</p>"}
+    <b>More // TODO sets:</b> <a href="#/s/${sid}/code">${ex.length} write-from-scratch set(s)</a> · <b>Quiz</b> <a href="#/quiz/${sid}">${D.quiz.filter(q => q.sec === sid).length} questions</a> · <b>Cards</b> <a href="${esc(D.study_links.vaia_url)}" target="_blank" rel="noopener">Vaia, tag ${esc((D.study[sid] || {}).tag || "")}</a></div>
+  <div class="card"><b>My lesson videos + chapter timestamps</b>${lessonVideosHTML(sid)}</div>
+  ${studyCard(sid)}
+  <div class="card"><b>Reels (${reels.length})</b><ul>${reels.map(v => `<li><a href="${esc(v.url)}" target="_blank" rel="noopener">${esc(v.title)}</a> <span class="src">${esc(v.len)} · ${esc(v.chan)}</span></li>`).join("")}</ul><a class="btn sm sec" href="#/reels/${sid}">Open as feed</a></div>
+</section>`;
+}
+const PEMO = { P1: "🧱", P2: "🗄️", P3: "🔗", P4: "🎛️", P5: "🪟", P6: "📝", P7: "⚡", P8: "🌐", Ch1: "📘", Ch5: "🔐" };
+const mapJump = cur => `<nav class="mapjump" style="display:flex;flex-wrap:wrap;gap:8px;margin:10px 0">${D.secs.map(s => `<a class="btn sm ${s.id === cur ? "" : "sec"}" href="#/pointer/${s.id}">${esc(s.id)}</a>`).join("")}<a class="btn sm sec" href="#/map">All pointers</a></nav>`;
+function mapChips(sid) {
+  const st = secStats(sid), fl = D.flow.filter(s => s.sec === sid), fd = fl.filter(s => exDone(s.id)).length, vn = D.local_videos.filter(v => (v.ptrs || []).includes(sid)).length;
+  const vw = D.local_videos.filter(v => (v.ptrs || []).includes(sid) && (S.vw || {})[v.file]).length;
+  const chip = (ok, t) => `<span class="lvl ${ok ? "easy" : ""}" style="margin-right:6px">${t}</span>`;
+  return `<div class="mapprog" style="margin:6px 0">${chip(fl.length && fd === fl.length, "Flow " + fd + "/" + fl.length)}${chip(st.ex && st.exDone === st.ex, "TODO sets " + st.exDone + "/" + st.ex)}${chip(st.q && st.qDone === st.q, "Quiz " + st.qDone + "/" + st.q)}${chip(vn && vw === vn, "Videos watched " + vw + "/" + vn)}</div>`;
+}
+ROUTES.map = () => {
+  const L = D.study_links;
+  const cards = D.secs.map(s => { const m = D.pmap[s.id] || { sg: [] };
+    return `<div class="card mapcard"><h3 style="margin:0 0 4px"><a href="#/pointer/${s.id}">${PEMO[s.id] || ""} ${esc(s.title)}</a></h3>${mapChips(s.id)}<p class="muted" style="margin:0 0 8px">${esc((m.sg || []).slice(0, 3).join(" · "))}</p>
+    <div class="row"><a class="btn sm sec" href="#/pointer/${s.id}">Open the full map</a><a class="btn sm sec" href="#/s/${s.id}">Lab section</a><a class="btn sm sec" href="#/quiz/${s.id}">Quiz</a><a class="btn sm sec" href="#/reels/${s.id}">Reel</a><a class="btn sm sec" href="#/videos">Videos</a>${D.study[s.id] ? `<a class="btn sm sec" href="${esc(L.vaia_url)}" target="_blank" rel="noopener">Vaia: ${esc(D.study[s.id].tag)}</a>` : ""}</div></div>`; }).join("");
+  return [`<h2>🗺 Resource map</h2><div class="note">Every source, parked under the exam pointers: study guide pages, lecturer slides, CA / past-paper questions, Flow steps, your videos with chapter jumps, reels, Vaia (tag filter) and NotebookLM.</div>${mapJump()}
+  <div class="row" style="margin:0 0 14px"><a class="btn sm sec" href="#/reels">Reels</a><a class="btn sm sec" href="#/videos">Videos</a><a class="btn sm sec" href="#/study">Vaia + NotebookLM per pointer</a><a class="btn sm sec" href="${esc(L.vaia_url)}" target="_blank" rel="noopener">Vaia set 71309505</a><a class="btn sm sec" href="${esc(L.nb_url)}" target="_blank" rel="noopener">NotebookLM notebook</a></div>${cards}`, null];
+};
+ROUTES.pointer = p => { const sid = p[1]; if (!secById[sid]) return ROUTES.map();
+  return [`<h2>${PEMO[sid] || ""} ${esc(secById[sid].title)}</h2><div class="note">Exact locations in every source, plus your progress on this pointer.</div>${mapJump(sid)}${mapChips(sid)}${pointerSection(sid)}`, () => { vidWire(); reelWire(); }]; };
+
+/* ---------- blanks are not used in this lab ---------- */
+ROUTES.fill = () => [`<h2>Write from scratch</h2><div class="note">Mr Lunga does not set blank-style questions. Use <a href="#/flow">Flow mode</a> or a pointer's // TODO set: you get the requirements and a minimal stub, then you write the C# yourself.</div>`, null];
+
+/* ---------- printable cheatsheet ---------- */
+ROUTES.cheat = () => [`<div class="noprint"><h2>🧾 Cheatsheet</h2><div class="row"><button id="bPrint">🖨 Print / save as PDF</button><span class="muted">Each block is tagged [pointer · study guide page · paper question].</span></div></div>
+  <div class="csheet">${D.secs.map(s => `<h3>${esc(s.title)}</h3><div class="csgrid">${D.cheats.filter(c => c.sec === s.id).map(c => `<div class="cs"><div class="cstag">${esc(c.tag)}</div><b>${esc(c.title)}</b><pre class="cscode">${esc(c.code)}</pre></div>`).join("")}</div>`).join("")}
+  <h3>Exam-morning keyword card</h3><div class="card">${D.home.keywords}</div></div>`, () => { $("#bPrint").onclick = () => window.print(); }];
+
+/* ---------- shared typed-answer rubric (quiz shorts, mock shorts, any other prose) ---------- */
+const UNITS = new Set("dp sp px em dip id ui xml sql".split(" "));
+function kwA(s) {
+  const out = [];
+  for (const w of String(s).toLowerCase().match(/[a-z0-9_]{2,}/g) || []) {
+    if (STOP.has(w) && !UNITS.has(w)) continue;
+    if (w.length < 4 && !UNITS.has(w)) continue;
+    const k = w.length >= 6 ? w.slice(0, 6) : w;
+    if (!out.includes(k)) out.push(k);
+  }
+  return out;
+}
+function ideaHit(user, idea) {
+  const u = String(user || "");
+  const words = new Set(kwA(u));
+  const must = idea.must || [];
+  const mustHit = must.filter(t => { try { return new RegExp("\\b" + t.replace(/[.*+?^${}()|[\\]\\]/g, "\\$&") + "\\b", "i").test(u); } catch (e) { return u.toLowerCase().includes(String(t).toLowerCase()); } });
+  const keys = idea.keys && idea.keys.length ? idea.keys : kwA(idea.text);
+  const keyHit = keys.filter(k => words.has((k.length >= 6 ? k.slice(0, 6) : k).toLowerCase()) || u.toLowerCase().includes(String(k).toLowerCase()));
+  if (must.length) {
+    const primary = must[0];
+    const primaryHit = mustHit.some(t => String(t).toLowerCase() === String(primary).toLowerCase());
+    if (!primaryHit) return false;
+    if (mustHit.length < Math.ceil(must.length * 0.5)) return false;
+    return true;
+  }
+  if (keys.length && keyHit.length / keys.length >= 0.5) return true;
+  return false;
+}
+function markTyped(opts) {
+  /* opts: { user, ideas, marks, question, alt, modelHtml, manual } -> { html, got, tot, kind, hits } */
+  const ideas = opts.ideas || [], M = opts.marks || ideas.length || 1;
+  const user = String(opts.user || ""), typed = user.trim().length > 0;
+  let hits = ideas.map(idea => ideaHit(user, idea));
+  if (opts.manual) hits = hits.map((h, i) => (i in opts.manual) ? opts.manual[i] : h);
+  const okN = hits.filter(Boolean).length, frac = ideas.length ? okN / ideas.length : (typed ? 1 : 0);
+  const kind = !typed ? "none" : (frac >= 0.999 ? "full" : okN ? "part" : "none");
+  const g = !typed ? 0 : (kind === "full" ? M : Math.max(0, Math.min(M - 0.5, halfFloor(M * frac))));
+  const miss = ideas.map((x, i) => [x, i]).filter(([x, i]) => !hits[i]);
+  const right = ideas.map((x, i) => hits[i] ? x : null).filter(Boolean);
+  let fbh = "";
+  if (kind === "full") fbh = `<b>Correct ✔ ${fmtM(g)}/${fmtM(M)}.</b> You covered every idea the mark scheme looks for.<div class="alt"><b>another way of saying it is…</b> ${esc(opts.alt || "You can make the same points in a different order or with equivalent wording.")}</div>`;
+  else if (!typed) fbh = `<b>0/${fmtM(M)}.</b> You haven't typed an answer yet. Have a go first: the model answer unlocks once you've tried.`;
+  else if (kind === "part") fbh = `<b>Partly there: ${fmtM(g)}/${fmtM(M)}.</b><br><b>Right:</b> ${right.map(x => "✓ " + esc((x.text || x).slice(0, 80)) + ((x.text || x).length > 80 ? "…" : "")).join(" · ")}<br><b>Missing:</b><ul class="why">${miss.map(([x]) => `<li><b>${esc((x.text || x).slice(0, 90))}${(x.text || x).length > 90 ? "…" : ""}</b>: ${esc(x.why || "this is a separate mark-scheme point; without it the answer is incomplete")}.</li>`).join("")}</ul>`;
+  else fbh = `<b>${fmtM(g)}/${fmtM(M)}.</b> Your answer doesn't hit the key ideas yet.<br><b>The gap:</b> ${esc((ideas[0] && (ideas[0].text || ideas[0]) || "the mark scheme's main point").toString().slice(0, 160))}…<br><b>Key idea:</b> ${esc((ideas[0] && (ideas[0].text || ideas[0]) || "").toString().slice(0, 200))}`;
+  const showModel = typed && (kind !== "full");
+  const modelBlock = typed ? `<div class="fbr"><span>MODEL ANSWER</span><div>${kind === "full" ? `<details><summary>Show the model answer anyway</summary>${opts.modelHtml || `<p>${esc(ideas.map(x => x.text || x).join(" "))}</p>`}</details>` : `<details open><summary>Model answer</summary>${opts.modelHtml || `<p>${esc(ideas.map(x => x.text || x).join(" "))}</p>`}</details>`}</div></div>` : "";
+  const self = (typed && ideas.length) ? `<div class="fbr"><span>SELF-CHECK</span><div class="small">Did the marker miss something you did say? Tick it:${ideas.map((x, i) => `<label style="display:block"><input type="checkbox" data-idea="${i}" ${hits[i] ? "checked" : ""}> ${esc((x.text || x).slice(0, 110))}${(x.text || x).length > 110 ? "…" : ""}</label>`).join("")}</div></div>` : "";
+  const html = `<div class="fbk ${kind}"><div class="fbh">Short answer · <b>${fmtM(g)}/${fmtM(M)}</b> ${kind === "full" ? "✅" : kind === "part" ? "🟡" : "🔴"}</div>
+    <div class="fbr"><span>QUESTION</span><div>${opts.question || ""}</div></div>
+    <div class="fbr"><span>YOUR ANSWER</span><pre>${esc(user) || "(empty)"}</pre></div>
+    <div class="fbr"><span>FEEDBACK</span><div>${fbh}</div></div>
+    ${modelBlock}${self}</div>`;
+  return { html, got: g, tot: M, kind, hits };
+}
+
+function markMCQ(opts) {
+  const ok = opts.ok, M = opts.marks || 1, g = ok ? M : 0, kind = ok ? "full" : "none";
+  const fbh = ok
+    ? `<b>Correct ✔ ${fmtM(g)}/${fmtM(M)}.</b><div class="alt"><b>another way of saying it is…</b> ${esc(opts.alt || "Name the idea in your own words in a short-answer paper; the letter is only for this MCQ.")}</div>`
+    : `<b>0/${fmtM(M)}.</b> That option isn't the one the memo marks.<br><b>The gap:</b> you picked ${esc(opts.picked || "a different option")}.<br><b>Key idea:</b> the correct option is <b>${esc(opts.correct)}</b>.`;
+  const html = `<div class="fbk ${kind}"><div class="fbh">MCQ · <b>${fmtM(g)}/${fmtM(M)}</b> ${ok ? "✅" : "🔴"}</div>
+    <div class="fbr"><span>QUESTION</span><div>${opts.question || ""}</div></div>
+    <div class="fbr"><span>YOUR ANSWER</span><div>${esc(opts.picked || "(no choice)")}</div></div>
+    <div class="fbr"><span>FEEDBACK</span><div>${fbh}</div></div>
+    <div class="fbr"><span>MODEL ANSWER</span><div>${ok ? `<details><summary>Show the model answer anyway</summary>${opts.modelHtml || ""}</details>` : `<details open><summary>Model answer</summary>${opts.modelHtml || ""}</details>`}</div></div></div>`;
+  return { html, got: g, tot: M, kind };
+}
+
+/* replace quiz + mock pages so short (and MCQ / mock typed) answers use the same rubric */
+quizPage = function (sid) {
+  const one = qById[sid];
+  if (one) {
+    if (!QZ || QZ.sid !== sid) QZ = { sid, list: [one], i: 0, right: 0, missed: [] };
+  } else if (!QZ || QZ.sid !== sid) quizStart(sid || "ALL");
+  const z = QZ;
+  if (z.i >= z.list.length) {
+    return `<h2>Quiz done: ${z.right}/${z.list.length} full marks</h2><div class="card"><h3>CATCH-UP</h3>${z.missed.length ? "<ul>" + z.missed.map(q => `<li>${esc(q.title)} <span class="src">(${esc(q.source)})</span>${(S.quiz[q.id] && S.quiz[q.id].got != null) ? ` · last ${fmtM(S.quiz[q.id].got)}/${fmtM(S.quiz[q.id].tot || q.marks || 1)}` : ""}</li>`).join("") + "</ul>" : "<p>Nothing missed. 🔥</p>"}</div>
+      <div class="row"><button id="qAgain">Again</button><a class="btn sec" href="${one ? "#/quiz/" + (one.sec) : (sid === "ALL" ? "#/" : "#/s/" + sid + "/code")}">Go code</a></div>`;
+  }
+  const q = z.list[z.i], rec = S.quiz[q.id] || {};
+  const body = q.kind === "mcq" ? q.choices.map((c, k) => `<button class="choice" data-k="${k}">${"ABCDE"[k]}. ${c}</button>`).join("")
+    : `<textarea class="tx" id="qa" placeholder="Answer like the paper: definition + how it works + example / code">${esc(rec.text || "")}</textarea><button id="qMark">✔ Mark my answer</button>`;
+  return `<p class="muted">${esc(one ? "Practice question" : (sid === "ALL" ? "Mixed" : (secById[sid] || {}).short || sid))} · question ${z.i + 1} of ${z.list.length}</p><div class="prog"><i style="width:${100 * z.i / z.list.length}%"></i></div>
+    <div class="card"><h3>${esc(q.title)}${q.marks ? ` <small class="muted">(${q.marks} marks)</small>` : ""}</h3>${q.stem}${body}<div id="qfb"></div></div><p class="src"><b>Source:</b> ${esc(q.source)}</p>`;
+};
+quizWire = function (sid) {
+  const z = QZ; if ($("#qAgain")) { $("#qAgain").onclick = () => { QZ = null; quizStart(qById[sid] ? sid : (sid || "ALL")); render(); }; return; }
+  const q = z.list[z.i], next = `<div class="row"><button id="qNext">Next →</button></div>`;
+  z.seen = z.seen || {};
+  const rec = (ok, got, tot, extra) => {
+    S.quiz[q.id] = Object.assign({ ok, got, tot, t: Date.now() }, extra || {});
+    if (!z.seen[q.id]) {
+      z.seen[q.id] = true;
+      if (ok) { z.right++; S.streak = (S.streak || 0) + 1; addXP(5); }
+      else { z.missed.push(q); if ((got || 0) > 0) addXP(2); else { S.streak = 0; save(); } }
+    } else {
+      const i = z.missed.findIndex(x => x.id === q.id);
+      if (ok && i >= 0) { z.missed.splice(i, 1); z.right++; }
+      save();
+    }
+  };
+  const wireNext = () => { const b = $("#qNext"); if (b) b.onclick = () => { z.i++; render(); }; };
+  const model = q.answer_html || "";
+  const stem = q.stem || esc(q.title);
+  if (q.kind === "mcq") document.querySelectorAll(".choice").forEach(b => b.onclick = () => {
+    const k = +b.dataset.k, ok = k === q.answer;
+    document.querySelectorAll(".choice").forEach(x => { x.disabled = true; if (+x.dataset.k === q.answer) x.classList.add("ok"); });
+    if (!ok) b.classList.add("no");
+    const r = markMCQ({ ok, marks: q.marks || 1, question: stem, picked: "ABCDE"[k] + ". " + stripHTML(q.choices[k]), correct: "ABCDE"[q.answer] + ". " + stripHTML(q.choices[q.answer]), alt: q.alt, modelHtml: model });
+    rec(ok, r.got, r.tot, { kind: "mcq", picked: k });
+    $("#qfb").innerHTML = r.html + next; wireNext();
+  });
+  else {
+    const run = (manual) => {
+      const text = ($("#qa") && $("#qa").value) || "";
+      const r = markTyped({ user: text, ideas: q.ideas || [], marks: q.marks || 1, question: stem, alt: q.alt, modelHtml: model, manual });
+      rec(r.kind === "full", r.got, r.tot, { kind: "short", text, hits: r.hits });
+      $("#qfb").innerHTML = r.html + (text.trim() ? next : "");
+      wireNext();
+      document.querySelectorAll("#qfb input[data-idea]").forEach(cb => cb.onchange = () => {
+        const man = {}; document.querySelectorAll("#qfb input[data-idea]").forEach(x => man[+x.dataset.idea] = x.checked);
+        S.quiz[q.id].manual = man; run(man);
+      });
+    };
+    $("#qMark").onclick = () => run(S.quiz[q.id] && S.quiz[q.id].manual);
+    if (S.quiz[q.id] && S.quiz[q.id].text && S.quiz[q.id].got != null) {
+      // re-show last feedback without scoring again
+      const hold = z.seen[q.id]; z.seen[q.id] = true; run(S.quiz[q.id].manual); z.seen[q.id] = hold || true;
+    }
+  }
+};
+
+function mockItemFeedback(it, key, a, m) {
+  if (it.k === "q") {
+    const q = qById[it.id];
+    if (q.kind === "mcq") {
+      const picked = a != null ? "ABCDE"[a] + ". " + stripHTML(q.choices[a]) : "(no choice)";
+      const r = markMCQ({ ok: a === q.answer, marks: it.marks, question: q.stem, picked, correct: "ABCDE"[q.answer] + ". " + stripHTML(q.choices[q.answer]), alt: q.alt, modelHtml: q.answer_html });
+      return r;
+    }
+    const r = markTyped({ user: a || "", ideas: q.ideas || [], marks: it.marks, question: q.stem, alt: q.alt, modelHtml: q.answer_html, manual: (m.manual || {})[key] });
+    return r;
+  }
+  const e = exById[it.id];
+  const codes = Array.isArray(a) ? a : e.files.map(f => f.skeleton);
+  const res = runChecks(e, codes);
+  const rFake = { codes, marks: {} };
+  const out = feedbackAll(e, rFake, res);
+  const scale = it.marks && out.tot ? (it.marks / out.tot) : 1;
+  return { html: out.html, got: Math.round(out.got * scale * 2) / 2, tot: it.marks, kind: out.all ? "full" : (out.got > 0 ? "part" : "none") };
+}
+
+const _mockPage = mockPage, _mockWire = mockWire;
+mockPage = function () {
+  const html = _mockPage();
+  return html;
+};
+mockWire = function () {
+  _mockWire();
+  const M = D.mock, m = S.mock;
+  if (!m || !m.done) return;
+  // auto-mark every item once finished, and inject the rubric under each item
+  m.marks = m.marks || {}; m.auto = m.auto || {}; m.manual = m.manual || {};
+  document.querySelectorAll(".mockitem").forEach((el, idx) => {
+    // find the item by walking sections in order
+  });
+  let n = 0;
+  for (const s of M.sections) {
+    s.items.forEach((it, k) => {
+      const key = s.id + k, a = m.answers[key];
+      const r = mockItemFeedback(it, key, a, m);
+      if (m.auto[key] == null) { m.marks[key] = r.got; m.auto[key] = r.got; }
+      const box = elFeedbackSlot(n);
+      n++;
+      if (box) {
+        el.querySelectorAll(":scope > details.card").forEach(d => d.remove());
+        box.innerHTML = r.html + `<p class="muted">Auto-mark: <b>${fmtM(r.got)}/${fmtM(r.tot)}</b>${m.marks[key] != r.got ? ` · adjusted to ${fmtM(m.marks[key])}` : ""}</p>`;
+        box.querySelectorAll("input[data-idea]").forEach(cb => cb.onchange = () => {
+          m.manual[key] = m.manual[key] || {};
+          box.querySelectorAll("input[data-idea]").forEach(x => m.manual[key][+x.dataset.idea] = x.checked);
+          const r2 = mockItemFeedback(it, key, m.answers[key], m);
+          m.marks[key] = r2.got; m.auto[key] = r2.got; m.t = Date.now(); save(); render();
+        });
+      }
+    });
+  }
+  m.t = Date.now(); save();
+  const tot = Object.values(m.marks || {}).reduce((x, y) => x + (+y || 0), 0);
+  const sum = document.querySelector("b"); // fallback; we add a total banner
+  const banner = document.createElement("div"); banner.className = "note"; banner.innerHTML = `<b>Instant mark: ${fmtM(tot)} / 100</b> (auto-marked with the same rubric as the quiz; you can still type a mark in the box to adjust the export).`;
+  const h2 = document.querySelector("#main h2"); if (h2 && !document.getElementById("mockAuto")) { banner.id = "mockAuto"; h2.after(banner); }
+};
+
+function elFeedbackSlot(n) {
+  const items = document.querySelectorAll(".mockitem");
+  const el = items[n]; if (!el) return null;
+  let slot = el.querySelector(".mockfb");
+  if (!slot) { slot = document.createElement("div"); slot.className = "mockfb"; el.appendChild(slot); }
+  return slot;
+}
+
+/* exercise self-mark: the Check rubric is the mark; auto-done when all TODOs are full */
+const _showModel = showModel;
+showModel = function () {
+  _showModel();
+  const wrap = $("#selfmark"); if (!wrap || !cur) return;
+  const { e, r } = cur;
+  if (r.lastAll && !r.done && !cur.flow) { r.done = true; addXP(r.peeked ? 10 : 25); S.streak = (S.streak || 0) + 1; save(); nav(); }
+  if (r.lastMarks) wrap.innerHTML = `<div class="card"><h3>Your mark</h3><p>Instant feedback (from ✔ Check): <b>${esc(r.lastMarks)}</b>. ${r.done ? "✅ Marked done." : "Fix the missing pieces and press Check again."}</p></div>`;
+};
+
+const _exWire = exWire;
+exWire = function () {
+  _exWire();
+  const btn = $("#bCheck");
+  if (!btn || !cur) return;
+  btn.addEventListener("click", () => {
+    const { e, r } = cur;
+    if (r.lastAll && !r.done && !cur.flow) { r.done = true; addXP(r.peeked ? 10 : 25); S.streak = (S.streak || 0) + 1; save(); nav(); }
+    const wrap = $("#selfmark");
+    if (wrap && r.lastMarks) wrap.innerHTML = `<div class="card"><h3>Your mark</h3><p>Instant feedback (from ✔ Check): <b>${esc(r.lastMarks)}</b>. ${r.done ? "✅ Marked done." : "Fix the missing pieces and press Check again."}</p></div>`;
+  });
+};
+
+document.addEventListener("click", e => { const b = e.target.closest && e.target.closest("[data-copy]"); if (!b) return; const t = b.dataset.copy; (navigator.clipboard ? navigator.clipboard.writeText(t) : Promise.reject()).then(() => { b.textContent = "Copied"; }).catch(() => { const d = b.previousElementSibling; if (d && d.tagName === "DETAILS") { const n = d.querySelector(".note"); if (n) { const r = document.createRange(); r.selectNodeContents(n); const s = getSelection(); s.removeAllRanges(); s.addRange(r); } } b.textContent = "Select + copy"; }); });
+
+/* ---------- richer pointer page, resources, gzip sync, version self-update ---------- */
+ROUTES.pointer = p => {
+  const sid = p[1]; if (!secById[sid]) return ROUTES.map();
+  const x = secById[sid], lessons = D.lessons[sid] || [], exs = D.ex.filter(e => e.sec === sid);
+  const qn = D.quiz.filter(q => q.sec === sid).length;
+  const html = `<h2>${PEMO[sid] || ""} ${esc(x.title)}${x.extra ? `<span class="modbadge">module, not on pointer list</span>` : ""}</h2>
+    <div class="note">${esc(x.pointer)}${x.extra ? " This is module content from the Learner Guide. It is <b>not</b> one of the eight exam pointers, but it is still in the module." : ""} Study-guide callouts are highlighted in yellow as <mark class="sg">Study Guide §x, p.y</mark>.</div>
+    ${mapJump(sid)}${mapChips(sid)}
+    <div class="row" style="margin:0 0 12px"><a class="btn sm" href="#/quiz/${sid}">Theory quiz (${qn})</a>${exs.length ? `<a class="btn sm" href="#/ex/${exs[0].id}">Write-from-scratch C#</a>` : ""}<a class="btn sm sec" href="#/s/${sid}">Lab tabs</a><a class="btn sm sec" href="#/reels/${sid}">Reels</a>${(D.flow||[]).some(s => s.sec === sid) ? `<a class="btn sm sec" href="#/f/${(D.flow.find(s => s.sec === sid)||{}).id}">Flow step</a>` : ""}</div>
+    ${lessons.map(l => `<div class="card"><h3>${esc(l.title)}</h3><p class="src"><b>Source:</b> ${esc(l.source)}</p>${l.html}</div>`).join("")}
+    <div class="card"><h3>Theory questions</h3><p>Type an attempt, then press Check. The model answer unlocks only after you try. Full marks also shows another way of saying it.</p><a class="btn" href="#/quiz/${sid}">Start the ${esc(x.short)} theory quiz (${qn})</a></div>
+    ${exs.map(e => `<div class="card"><h3>Write-from-scratch C#</h3><p><b>${esc(e.title)}</b> · ${e.marks || ""} marks</p><p class="src">${esc(e.source)}</p>${e.task || ""}<p><a class="btn" href="#/ex/${e.id}">Open the TODO set</a></p></div>`).join("")}
+    <div class="card"><h3>Carina reteach for this pointer</h3>${lessonVideosHTML(sid)}<p class="src"><a href="${esc((D.study_links||{}).onedrive_videos || "#/study")}" target="_blank" rel="noopener">Open the full OneDrive Carina videos folder</a></p></div>
+    <div class="card"><h3>Short clips (≤ 10 minutes)</h3>${reelsHTML(sid) || "<p class='muted'>No clip for this pointer.</p>"}</div>
+    ${pointerSection(sid)}`;
+  return [html, () => { vidWire(); reelWire(); }];
+};
+
+ROUTES.study = () => {
+  const L = D.study_links || {};
+  const pv = D.practice_videos || [];
+  return [`<h2>📚 Resources</h2>
+    <div class="note">This lab does not add new keycards. Use the existing Vaia set and NotebookLM notebook, the GitHub workbook, and the OneDrive Carina videos folder.</div>
+    <div class="grid2">
+      <div class="card"><h3>Vaia study set</h3><p><a href="${esc(L.vaia_url)}" target="_blank" rel="noopener">${esc(L.vaia_label || "Vaia set 71309505")}</a></p><p class="muted">${esc(L.vaia_note || "")}</p></div>
+      <div class="card"><h3>NotebookLM notebook</h3><p><a href="${esc(L.nb_url)}" target="_blank" rel="noopener">${esc(L.nb_label || "Open NotebookLM")}</a></p><p class="muted">${esc(L.nb_note || "")}</p></div>
+      <div class="card"><h3>GitHub workbook</h3><p><a href="${esc(L.github_url)}" target="_blank" rel="noopener">${esc(L.github_label || "PRG742 Exam Workbook")}</a></p></div>
+      <div class="card"><h3>OneDrive Carina videos</h3><p><a href="${esc(L.onedrive_videos || L.onedrive)}" target="_blank" rel="noopener">Open the Carina videos folder</a></p><p class="muted">Reteach videos for P1–P8, plus the practice-paper set to watch after you attempt a paper.</p></div>
+    </div>
+    <div class="card"><h3>Practice-paper Carina videos (watch after attempting)</h3>
+      <p class="muted">Do not use these as the lab mock — they walk the Aphane practice paper. Attempt first, then watch.</p>
+      <ul>${pv.map(v => `<li><a href="${esc(v.url)}" target="_blank" rel="noopener">${esc(v.title)}</a></li>`).join("")}</ul>
+    </div>
+    ${D.secs.map(s => D.study[s.id] ? `<h3>${esc(s.title)}${s.extra ? ` <span class="modbadge">module, not on pointer list</span>` : ""}</h3>${studyCard(s.id)}` : "").join("")}`, null];
+};
+
+const _mockPagePrev = mockPage;
+mockPage = function () {
+  let html = _mockPagePrev();
+  const vids = D.practice_videos || [];
+  if (vids.length) html += `<div class="card"><h3>Practice-paper Carina videos (watch after attempting)</h3><p class="muted">These walk the Aphane practice paper, not this mock. Attempt this mock first, export for Carina, then watch.</p><ul>${vids.map(v => `<li><a href="${esc(v.url)}" target="_blank" rel="noopener">${esc(v.title)}</a></li>`).join("")}</ul><p class="src"><a href="${esc((D.study_links||{}).onedrive_videos || "#/study")}" target="_blank" rel="noopener">Open the full OneDrive folder</a></p></div>`;
+  return html;
+};
+
+/* file-based sync + tolerant gzip codes */
+const SYNC2 = "PRG742LAB2:", SYNC1 = "PRG742LAB1:";
+const bytesToB64 = u8 => { let s = ""; for (let i = 0; i < u8.length; i += 8192) s += String.fromCharCode.apply(null, u8.subarray(i, i + 8192)); return btoa(s); };
+const b64ToBytes = b64 => { const s = atob(b64), u = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i); return u; };
+const streamBytes = async (u8, T) => new Uint8Array(await new Response(new Blob([u8]).stream().pipeThrough(new T("gzip"))).arrayBuffer());
+async function exportCodeShort() {
+  try {
+    if (typeof CompressionStream === "undefined") return SYNC1 + btoa(unescape(encodeURIComponent(JSON.stringify(S))));
+    const u8 = await streamBytes(new TextEncoder().encode(JSON.stringify(S)), CompressionStream);
+    const b64 = bytesToB64(u8).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+    return SYNC2 + b64 + "." + b64.length;
+  } catch (e) { return SYNC1 + btoa(unescape(encodeURIComponent(JSON.stringify(S)))); }
+}
+const syncFileName = () => { const d = new Date(), z = n => String(n).padStart(2, "0"); return "prg742lab_sync_" + d.getFullYear() + z(d.getMonth() + 1) + z(d.getDate()) + ".json"; };
+function syncClean(t) { return String(t || "").replace(/[\u200B-\u200F\u2060\uFEFF\u00A0\u202A-\u202E]/g, "").replace(/[\u201C\u201D\u2018\u2019\u00AB\u00BB]/g, "").replace(/\s+/g, ""); }
+const b64Try = c => { c = c.replace(/-/g, "+").replace(/_/g, "/").replace(/=+$/, ""); if (c.length % 4 === 1) return null; return b64ToBytes(c + "=".repeat((4 - c.length % 4) % 4)); };
+const utf8Try = u8 => new TextDecoder("utf-8", { fatal: true }).decode(u8);
+async function gunzipTry(u8) { if (typeof DecompressionStream === "undefined") throw new Error("This browser cannot open the short code. Use the sync FILE instead (Download sync file on the other device)."); return utf8Try(await streamBytes(u8, DecompressionStream)); }
+async function parseSync(raw) {
+  const t0 = String(raw || "").replace(/^\uFEFF/, "");
+  if (/^\s*\{/.test(t0)) {
+    try {
+      const o = JSON.parse(t0);
+      if (o && o.state && (o.app === KEY || o.app === "prg742lab" || !o.app)) return o.state;
+      if (o && typeof o === "object" && (o.xp != null || o.ex || o.quiz || o.mock)) return o;
+      throw new Error("not a PRG742 lab sync file");
+    } catch (e) {
+      if (/PRG742/.test(e.message)) throw e;
+      throw new Error("This file looks damaged (it is cut off or edited). Make a fresh sync file and try again.");
+    }
+  }
+  const pm = /PRG742LAB([12]):/i.exec(t0);
+  let body = syncClean(pm ? t0.slice(pm.index + pm[0].length) : t0);
+  if (!body) throw new Error("Nothing to import yet. Paste the code first, or choose the sync file.");
+  let isShort = false; const ver = pm ? pm[1] : "?"; const noStart = !pm;
+  if (ver === "2" || noStart) {
+    const m = /^([A-Za-z0-9_\-+\/=]+)\.(\d+)/.exec(body);
+    if (m) { if (m[1].length !== +m[2]) throw new Error("The code is incomplete: " + m[1].length.toLocaleString() + " of " + (+m[2]).toLocaleString() + " characters arrived. Use Download sync file instead, it cannot be cut off."); body = m[1]; isShort = true; }
+    else if (ver === "2") throw new Error("The code is cut off at the end. Long codes get shortened by phones and chat apps. Use Download sync file and Load sync file instead.");
+  }
+  const tries = [body]; if (!isShort) for (let k = 1; k <= 60 && body.length - k > 100; k++) tries.push(body.slice(0, body.length - k));
+  let sawB64 = false;
+  for (const c of tries) {
+    if (!/^[A-Za-z0-9_\-+\/=]+$/.test(c)) continue; let u8 = null; try { u8 = b64Try(c); } catch (e) { u8 = null; } if (!u8 || !u8.length) continue; sawB64 = true;
+    try {
+      let txt; if (u8[0] === 0x1f && u8[1] === 0x8b) txt = await gunzipTry(u8); else txt = utf8Try(u8);
+      const o = JSON.parse(txt); if (o && typeof o === "object") return (o.state && (o.app === KEY || !o.app)) ? o.state : o;
+    } catch (e) { if (/cannot open the short code/.test(e.message)) throw e; }
+  }
+  if (noStart && body.length < 200) throw new Error("That is not a valid progress code or file.");
+  throw new Error(sawB64 ? "The code is cut off or has changed characters. Use Download sync file and Load sync file instead." : "That is not a valid progress code or file.");
+}
+
+const _settingsPage = settingsPage, _settingsWire = settingsWire;
+settingsPage = function () {
+  const cur = localStorage.getItem(KEY + ".theme") || "light";
+  const done = D.ex.filter(e => exDone(e.id)).length;
+  return `<h2>Themes, sync, export</h2><div class="card"><h3>Theme</h3><div class="themegrid">${THEMES.map(([k, n]) => `<button class="${k === cur ? "on" : ""}" data-t="${k}">${n}</button>`).join("")}</div></div>
+  <div class="card"><h3>Phone ↔ laptop sync (file-based)</h3><p class="muted">Download the sync file on one device, send it to the other (WhatsApp / email / Drive), then Load it there. Newer answers win. You can also paste a short gzip code if you have one.</p>
+  <div class="row"><button id="sDown">⬇ Download sync file</button><label class="btn sec">⬆ Load sync file<input type="file" id="sLoad" accept=".json,.txt,application/json,text/plain" style="display:none"></label>${navigator.share ? '<button id="sShare" class="sec">Share sync file</button>' : ""}<button id="sCode" class="sec">Copy short code</button></div>
+  <textarea id="sPaste" class="tx" rows="3" placeholder="Or paste a PRG742LAB2:… code / file text here, then Load pasted code"></textarea>
+  <div class="row"><button id="sPasteGo" class="sec">⬆ Load pasted code</button></div><div id="sMsg"></div></div>
+  <div class="card"><h3>Progress</h3><p>${done}/${D.ex.length} TODO sets done · ${Object.keys(S.quiz).length}/${D.quiz.length} quiz questions tried · ⭐ ${S.xp || 0} · 🔥 streak ${S.streak || 0}</p>
+  <div class="row"><button id="pExport" class="sec">⬇ Export progress summary (for Carina)</button><button id="pWipe" class="warn">Reset all progress</button></div></div>`;
+};
+settingsWire = function () {
+  document.querySelectorAll(".themegrid button").forEach(b => b.onclick = () => { setTheme(b.dataset.t); render(); });
+  const syncText = () => JSON.stringify({ app: KEY, exported: new Date().toISOString(), state: S });
+  const say = (ok, msg) => { const el = $("#sMsg"); if (el) el.innerHTML = `<div class="fb ${ok ? "ok" : "no"}">${msg}</div>`; };
+  const applyState = inc => { S = merge(S, inc); save(); say(true, "Loaded. Progress merged."); nav(); chips(); };
+  $("#sDown").onclick = () => download(syncFileName(), syncText(), "application/json");
+  $("#sShare") && ($("#sShare").onclick = async () => { try { const f = new File([syncText()], syncFileName(), { type: "application/json" }); await navigator.share({ files: [f], title: "PRG742 lab sync" }); } catch (e) { say(false, "Share not available: use Download."); } });
+  $("#sCode") && ($("#sCode").onclick = async () => { try { const c = await exportCodeShort(); if (navigator.clipboard) await navigator.clipboard.writeText(c); else { $("#sPaste").value = c; } say(true, "Short code copied. If a chat app cuts it off, use the sync file instead."); } catch (e) { say(false, String(e.message || e)); } });
+  const loadRaw = raw => parseSync(raw).then(applyState).catch(e => say(false, "Could not load: " + esc(e.message)));
+  $("#sLoad").onchange = ev => { const f = ev.target.files[0]; if (!f) return; f.text().then(loadRaw); };
+  $("#sPasteGo") && ($("#sPasteGo").onclick = () => loadRaw(($("#sPaste") || {}).value || ""));
+  $("#pExport").onclick = () => {
+    const L = ["PRG742 lab progress · " + new Date().toLocaleString(), ""];
+    for (const x of D.secs) { L.push("== " + x.title); for (const e of D.ex.filter(e => e.sec === x.id)) { const r = S.ex[e.id] || {}; L.push(`${r.done ? "[done]" : r.checks ? "[tried]" : "[ -- ]"} ${e.level} · ${e.title} · checks ${r.checks || 0} · hints ${r.hints || 0}${r.peeked ? " · PEEKED" : ""}`); }
+      const qq = D.quiz.filter(q => q.sec === x.id), miss = qq.filter(q => S.quiz[q.id] && !S.quiz[q.id].ok); L.push(`quiz: ${qq.filter(q => S.quiz[q.id]).length}/${qq.length} tried, missed: ${miss.map(q => q.title).join("; ") || "none"}`, ""); }
+    download(`PRG742_lab_progress_${stamp()}.txt`, L.join("\n"));
+  };
+  $("#pWipe").onclick = () => { if (confirm("Erase ALL lab progress on this device?")) { S = { v: 1, xp: 0, streak: 0, ex: {}, quiz: {}, cards: {}, vw: {}, fill: {}, reels: {}, mock: null, t: Date.now() }; save(); render(); } };
+};
+
+/* version.json self-update: raw fetch of version.json only */
+window.__V3 = window.__V3 || {};
+window.__V3.update = {
+  dest(sha, hash) {
+    const h = hash || "#/";
+    return "https://rawcdn.githack.com/Shiv0130/prg742-practice-lab/" + sha + "/index.html" + (h.charAt(0) === "#" ? h : "#" + h);
+  },
+  currentSha(path) {
+    const m = String(path || "").match(/\/Shiv0130\/prg742-practice-lab\/([0-9a-f]+)\//i);
+    return m ? m[1] : "";
+  },
+  decide(o) {
+    const ownId = o.ownId, remoteId = o.remoteId, latestSha = o.latestSha, currentSha = o.currentSha, alreadyRedirectedFor = o.alreadyRedirectedFor;
+    if (!ownId || !remoteId || ownId === remoteId) return { action: "stay" };
+    if (!latestSha || !/^[0-9a-f]+$/i.test(String(latestSha))) return { action: "stay" };
+    if (currentSha && String(currentSha).toLowerCase() === String(latestSha).toLowerCase()) return { action: "stay" };
+    if (alreadyRedirectedFor != null && String(alreadyRedirectedFor) === String(ownId)) return { action: "stop" };
+    return { action: "redirect", sha: latestSha };
+  },
+  go(u) { location.replace(u); },
+  async check() {
+    try {
+      const SS = sessionStorage;
+      if (SS.getItem("prg742lab.justUpdated")) {
+        SS.removeItem("prg742lab.justUpdated");
+        const el = document.getElementById("toast");
+        if (el) { el.textContent = "Updated to latest"; el.classList.add("on"); setTimeout(() => el.classList.remove("on"), 5000); }
+        if (!window.__UPD_FORCE) return { action: "stay" };
+      }
+      if (!window.__UPD_FORCE && location.protocol !== "http:" && location.protocol !== "https:") return { action: "stay" };
+      const ownR = await fetch("./version.json", { cache: "no-store" });
+      const own = (ownR && ownR.ok) ? await ownR.json() : {};
+      let remote = null;
+      const remotes = [
+        "https://raw.githubusercontent.com/Shiv0130/prg742-practice-lab/main/version.json",
+        "https://rawcdn.githack.com/Shiv0130/prg742-practice-lab/main/version.json"
+      ];
+      for (const u of remotes) {
+        try { const r = await fetch(u, { cache: "no-store" }); if (r.ok) { remote = await r.json(); break; } } catch (e) {}
+      }
+      if (!remote) return { action: "stay" };
+      const d = window.__V3.update.decide({
+        ownId: own.id, remoteId: remote.id, latestSha: remote.sha || null,
+        currentSha: window.__V3.update.currentSha(location.href),
+        alreadyRedirectedFor: SS.getItem("prg742lab.updateRedirected")
+      });
+      if (d.action === "redirect") {
+        SS.setItem("prg742lab.updateRedirected", String(own.id));
+        SS.setItem("prg742lab.justUpdated", "1");
+        window.__V3.update.go(window.__V3.update.dest(d.sha, location.hash || "#/"));
+      }
+      return d;
+    } catch (e) { return { action: "stay" }; }
+  }
+};
+window.__V3.update.check();
+
+
+/* ---------- router ---------- */
+function render() {
+  const p = (location.hash || "#/").slice(2).split("/");
+  nav(); chips();
+  let html, wire = null;
+  if (!p[0]) html = home();
+  else if (p[0] === "plan") html = plan();
+  else if (p[0] === "s") html = secPage(p[1], p[2]);
+  else if (ROUTES[p[0]]) { const o = ROUTES[p[0]](p); html = o[0]; wire = o[1]; }
+  else if (p[0] === "f") { html = exPage(p[1], true); wire = fById[p[1]] ? exWire : null; }
+  else if (p[0] === "ex") { html = exPage(p[1]); wire = exById[p[1]] ? exWire : null; }
+  else if (p[0] === "quiz") { html = quizPage(p[1] || "ALL"); wire = () => quizWire(p[1] || "ALL"); }
+  else if (p[0] === "videos") { html = "<h2>My lesson videos</h2>" + lessonVideosHTML(null); wire = vidWire; }
+  else if (p[0] === "mock") { html = mockPage(); wire = mockWire; }
+  else if (p[0] === "settings") { html = settingsPage(); wire = settingsWire; }
+  else html = home();
+  main.innerHTML = `<div style="max-width:1000px;margin:0 auto;padding:10px 14px 60px">${html}</div>`;
+  if (wire) wire(); else if (p[0] === "s" && (p[2] === "videos" || p[2] === "map")) { vidWire(); reelWire(); }
+  document.body.dataset.ready = "1";
+}
+render();
+})();
