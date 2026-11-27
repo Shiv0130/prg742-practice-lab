@@ -4,7 +4,9 @@ A single-link practice lab for Programming 742 (ASP.NET Core MVC + EF Core). Bui
 
 **Live (pinned after each publish):** open `index.html` on this commit via rawcdn, for example:
 
-`https://rawcdn.githack.com/Shiv0130/prg742-practice-lab/<sha>/index.html`
+https://rawcdn.githack.com/Shiv0130/prg742-practice-lab/433be602712867a7395bf52b24f36734c92384f8/index.html
+
+(That SHA is recorded in `version.json` so the lab can self-update.)
 
 Exam: Friday 4 December 2026 (Africa/Johannesburg). Scope: the eight exam pointers plus Learner Guide chapters 1–6. Chapter 1 (intro) and Chapter 5 (Auth / RBAC) are included and clearly marked **module, not on pointer list**.
 
