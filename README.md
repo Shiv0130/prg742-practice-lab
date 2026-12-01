@@ -4,7 +4,7 @@ A single-link practice lab for Programming 742 (ASP.NET Core MVC + EF Core). Bui
 
 **Live (pinned after each publish):** open `index.html` on this commit via rawcdn, for example:
 
-https://rawcdn.githack.com/Shiv0130/prg742-practice-lab/bcdbb585cebffa69bdf9d320e5ca022cc6509af0/index.html
+https://rawcdn.githack.com/Shiv0130/prg742-practice-lab/2e5214abf334d66de26c26e574aa555ff8d8040a/index.html
 
 (That SHA is recorded in `version.json` so the lab can self-update.)
 
