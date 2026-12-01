@@ -958,6 +958,29 @@ exWire = function () {
 document.addEventListener("click", e => { const b = e.target.closest && e.target.closest("[data-copy]"); if (!b) return; const t = b.dataset.copy; (navigator.clipboard ? navigator.clipboard.writeText(t) : Promise.reject()).then(() => { b.textContent = "Copied"; }).catch(() => { const d = b.previousElementSibling; if (d && d.tagName === "DETAILS") { const n = d.querySelector(".note"); if (n) { const r = document.createRange(); r.selectNodeContents(n); const s = getSelection(); s.removeAllRanges(); s.addRange(r); } } b.textContent = "Select + copy"; }); });
 
 /* ---------- richer pointer page, resources, gzip sync, version self-update ---------- */
+function w3Links(sid) {
+  const list = (D.w3schools || {})[sid] || [];
+  if (!list.length) return "";
+  return `<div class="card"><h3>W3Schools</h3>
+    <div class="links">${list.map(l => `<a href="${esc(l[1])}" target="_blank" rel="noopener">📖 ${esc(l[0])}</a>`).join("")}</div>
+    <p class="src">No LINQ page on W3Schools; practise LINQ with Carina.</p></div>`;
+}
+function w3ResourceList() {
+  const w = D.w3schools || {}, seen = {}, items = [];
+  for (const s of D.secs) {
+    for (const l of (w[s.id] || [])) {
+      if (seen[l[1]]) continue;
+      seen[l[1]] = 1;
+      const lab = String(l[0]).replace(/^W3Schools /i, "");
+      items.push(`<a href="${esc(l[1])}" target="_blank" rel="noopener">📖 ${esc(s.id)} · ${esc(lab)}</a>`);
+    }
+  }
+  if (!items.length) return "";
+  return `<div class="card"><h3>W3Schools</h3>
+    <p class="muted">Official tutorials, also linked on each pointer page (P1–P8).</p>
+    <div class="links">${items.join("")}</div>
+    <p class="src">No LINQ page on W3Schools; practise LINQ with Carina.</p></div>`;
+}
 ROUTES.pointer = p => {
   const sid = p[1]; if (!secById[sid]) return ROUTES.map();
   const x = secById[sid], lessons = D.lessons[sid] || [], exs = D.ex.filter(e => e.sec === sid);
@@ -966,6 +989,7 @@ ROUTES.pointer = p => {
     <div class="note">${esc(x.pointer)}${x.extra ? " This is module content from the Learner Guide. It is <b>not</b> one of the eight exam pointers, but it is still in the module." : ""} Study-guide callouts are highlighted in yellow as <mark class="sg">Study Guide §x, p.y</mark>.</div>
     ${mapJump(sid)}${mapChips(sid)}
     <div class="row" style="margin:0 0 12px"><a class="btn sm" href="#/quiz/${sid}">Theory quiz (${qn})</a>${exs.length ? `<a class="btn sm" href="#/ex/${exs[0].id}">Write-from-scratch C#</a>` : ""}<a class="btn sm sec" href="#/s/${sid}">Lab tabs</a><a class="btn sm sec" href="#/reels/${sid}">Reels</a>${(D.flow||[]).some(s => s.sec === sid) ? `<a class="btn sm sec" href="#/f/${(D.flow.find(s => s.sec === sid)||{}).id}">Flow step</a>` : ""}</div>
+    ${w3Links(sid)}
     ${lessons.map(l => `<div class="card"><h3>${esc(l.title)}</h3><p class="src"><b>Source:</b> ${esc(l.source)}</p>${l.html}</div>`).join("")}
     <div class="card"><h3>Theory questions</h3><p>Type an attempt, then press Check. The model answer unlocks only after you try. Full marks also shows another way of saying it.</p><a class="btn" href="#/quiz/${sid}">Start the ${esc(x.short)} theory quiz (${qn})</a></div>
     ${exs.map(e => `<div class="card"><h3>Write-from-scratch C#</h3><p><b>${esc(e.title)}</b> · ${e.marks || ""} marks</p><p class="src">${esc(e.source)}</p>${e.task || ""}<p><a class="btn" href="#/ex/${e.id}">Open the TODO set</a></p></div>`).join("")}
@@ -986,6 +1010,7 @@ ROUTES.study = () => {
       <div class="card"><h3>GitHub workbook</h3><p><a href="${esc(L.github_url)}" target="_blank" rel="noopener">${esc(L.github_label || "PRG742 Exam Workbook")}</a></p></div>
       <div class="card"><h3>OneDrive Carina videos</h3><p><a href="${esc(L.onedrive_videos || L.onedrive)}" target="_blank" rel="noopener">Open the Carina videos folder</a></p><p class="muted">Reteach videos for P1–P8, plus the practice-paper set to watch after you attempt a paper.</p></div>
     </div>
+    ${w3ResourceList()}
     <div class="card"><h3>Practice-paper Carina videos (watch after attempting)</h3>
       <p class="muted">Do not use these as the lab mock — they walk the Aphane practice paper. Attempt first, then watch them inside the lab.</p>
       ${lessonVideosHTML(null, "practice")}

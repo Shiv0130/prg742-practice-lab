@@ -18,7 +18,7 @@ Exam: Friday 4 December 2026 (Africa/Johannesburg). Scope: the eight exam pointe
 - One write-from-scratch C# `#TODO` set per pointer (requirements + a minimal stub, hidden model solution, regex checks). Mr Lunga does not set fill-in-the-blank papers.
 - Flow mode (P1–P8 in order) and a timed 3-hour original mock (Section A theory, B models + DbContext, C controller + views) with **Export for Carina**. The Aphane practice paper is not embedded; its nine Carina walkthroughs are linked as *watch after attempting*.
 - All Carina videos (8 reteach, 9 practice-paper walkthroughs, and the theory walkthrough at `#/theory`) play inside the lab as small lite copies (`videos_lite/`, 480p, burned-in subs; large files are split into `.b64` parts and reassembled into a Blob URL). Practice-paper walkthroughs stay locked until you attempt. Full-quality files stay in the OneDrive folder. Short YouTube clips (≤ 10 minutes) play from youtube-nocookie with `rel=0`.
-- Resources: Vaia set 71309505, the NotebookLM notebook, the GitHub workbook, and the OneDrive Carina videos folder. No new keycards.
+- Resources: Vaia set 71309505, the NotebookLM notebook, the GitHub workbook, the OneDrive Carina videos folder, and a short W3Schools list (the same official tutorials also sit on each P1–P8 pointer page). No new keycards. There is no LINQ page on W3Schools; practise LINQ with Carina.
 
 Progress stays in this browser (`localStorage` + IndexedDB `prg742lab`). Use Settings → Download / Share / Load sync file (tolerant gzip codes too) to move it between devices. Themes, XP and streaks are included.
 
